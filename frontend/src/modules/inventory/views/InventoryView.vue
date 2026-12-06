@@ -1,7 +1,8 @@
 <script setup lang="ts">
 /**
  * The inventory: every item, filtered by project, kind, location and status. People who may request
- * withdrawals select in-stock items of one project here and request them.
+ * withdrawals select in-stock items of one project here and request them. People who may delete items
+ * can also list the deleted ones, to open and restore them.
  */
 import { ElMessage } from 'element-plus'
 import { computed, onMounted, ref, watch } from 'vue'
@@ -10,7 +11,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useMobile } from '@/composables/useMobile'
 import { useAuthStore } from '@/stores/auth'
 import { showError } from '@/utils/feedback'
-import { fmtDate } from '@/utils/format'
+import { fmtDate, fmtDateTime } from '@/utils/format'
 
 import { inventoryApi } from '../api'
 import ItemStatusTag from '../components/ItemStatusTag.vue'
@@ -30,6 +31,7 @@ const categoryId = ref<number | null>(num(route.query.kind))
 const locationId = ref<number | null>(num(route.query.location))
 const status = ref<ItemStatus | ''>((route.query.status as ItemStatus) || '')
 const warranty = ref(route.query.warranty === '1')
+const deleted = ref(route.query.deleted === '1')
 const query = ref(String(route.query.q ?? ''))
 const page = ref(1)
 const pageSize = 50
@@ -40,7 +42,9 @@ const summary = ref<InventorySummary | null>(null)
 const loading = ref(false)
 const selected = ref<Item[]>([])
 
-const canWithdraw = computed(() => auth.can('inventory.withdraw'))
+const canDelete = computed(() => auth.can('inventory.delete'))
+// Withdrawals are requested from the live list only.
+const canWithdraw = computed(() => auth.can('inventory.withdraw') && !deleted.value)
 const listFields = computed(() => (categoryId.value ? lk.listFields(categoryId.value) : []))
 const STATUS_CHIPS: { value: ItemStatus | ''; label: string; key: 'total' | 'in_stock' | 'requested' | 'deployed' }[] = [
   { value: '', label: 'All', key: 'total' },
@@ -64,8 +68,9 @@ async function load(): Promise<void> {
     const [page_, sum] = await Promise.all([
       inventoryApi.items({
         ...filter(),
-        status: status.value ? [status.value] : undefined,
-        warranty_within_days: warranty.value ? 60 : undefined,
+        status: status.value && !deleted.value ? [status.value] : undefined,
+        warranty_within_days: warranty.value && !deleted.value ? 60 : undefined,
+        deleted: deleted.value || undefined,
         page: page.value,
         page_size: pageSize,
       }),
@@ -90,6 +95,7 @@ function syncQuery(): void {
   if (locationId.value) q.location = String(locationId.value)
   if (status.value) q.status = status.value
   if (warranty.value) q.warranty = '1'
+  if (deleted.value) q.deleted = '1'
   if (query.value.trim()) q.q = query.value.trim()
   router.replace({ query: q })
 }
@@ -103,7 +109,7 @@ watch(query, () => {
     load()
   }, 300)
 })
-watch([projectId, categoryId, locationId, status, warranty], () => {
+watch([projectId, categoryId, locationId, status, warranty, deleted], () => {
   page.value = 1
   syncQuery()
   load()
@@ -178,13 +184,22 @@ onMounted(async () => {
           v-for="c in STATUS_CHIPS"
           :key="c.key"
           type="button"
-          :aria-pressed="status === c.value && !warranty"
-          @click="(status = c.value), (warranty = false)"
+          :aria-pressed="status === c.value && !warranty && !deleted"
+          @click="(status = c.value), (warranty = false), (deleted = false)"
         >
           {{ c.label }} <b class="num">{{ summary?.counts[c.key] ?? '·' }}</b>
         </button>
-        <button type="button" class="warn" :aria-pressed="warranty" @click="warranty = !warranty">
+        <button type="button" class="warn" :aria-pressed="warranty && !deleted" @click="(warranty = !warranty), (deleted = false)">
           Warranty ends within 60 days <b class="num">{{ summary?.warranty_ending ?? '·' }}</b>
+        </button>
+        <button
+          v-if="canDelete"
+          type="button"
+          class="gone"
+          :aria-pressed="deleted"
+          @click="(deleted = !deleted), (status = ''), (warranty = false)"
+        >
+          Deleted <b class="num">{{ summary?.deleted ?? '·' }}</b>
         </button>
       </div>
 
@@ -205,7 +220,10 @@ onMounted(async () => {
         </el-select>
       </div>
 
-      <div v-if="canWithdraw && selected.length" class="selection" role="status">
+      <p v-if="deleted" class="muted hint">
+        Deleted items are kept with their history. Open one to see why it was deleted, or to restore it.
+      </p>
+      <div v-else-if="canWithdraw && selected.length" class="selection" role="status">
         <span><b>{{ selected.length }}</b> selected from {{ selectedProject?.name }}</span>
         <el-button link @click="selected = []">Clear</el-button>
         <el-button type="primary" @click="requestSelected">Request withdrawal</el-button>
@@ -228,11 +246,17 @@ onMounted(async () => {
           <RouterLink :to="`/inventory/items/${i.id}`" class="card-main">
             <span class="row"><b class="mono">{{ i.serial_no }}</b><ItemStatusTag :status="i.status" /></span>
             <span class="muted">{{ i.category_name }} · {{ i.model_no }}</span>
-            <span>{{ i.location.name }}</span>
-            <span class="muted small">{{ i.project.name }} · warranty to {{ fmtDate(i.warranty_end) }}</span>
+            <template v-if="deleted">
+              <span>Deleted {{ fmtDateTime(i.deleted_at) }}<template v-if="i.deleted_by"> by {{ i.deleted_by.display_name }}</template></span>
+              <span class="muted small">{{ i.project.name }} · {{ i.delete_reason }}</span>
+            </template>
+            <template v-else>
+              <span>{{ i.location.name }}</span>
+              <span class="muted small">{{ i.project.name }} · warranty to {{ fmtDate(i.warranty_end) }}</span>
+            </template>
           </RouterLink>
         </div>
-        <p v-if="!loading && !items.length" class="muted">No items match.</p>
+        <p v-if="!loading && !items.length" class="muted">{{ deleted ? 'No deleted items match.' : 'No items match.' }}</p>
       </div>
 
       <!-- Desktop: a table -->
@@ -241,7 +265,7 @@ onMounted(async () => {
         v-loading="loading"
         :data="items"
         row-key="id"
-        empty-text="No items match."
+        :empty-text="deleted ? 'No deleted items match.' : 'No items match.'"
         class="clickable"
         @selection-change="onSelect"
         @row-click="(i: Item) => $router.push(`/inventory/items/${i.id}`)"
@@ -257,18 +281,29 @@ onMounted(async () => {
         </el-table-column>
         <el-table-column v-if="!categoryId" label="Kind" min-width="100" prop="category_name" />
         <el-table-column label="Model" min-width="95" prop="model_no" />
-        <el-table-column label="Status" width="115">
-          <template #default="{ row }"><ItemStatusTag :status="row.status" /></template>
-        </el-table-column>
-        <el-table-column label="Location" min-width="170">
-          <template #default="{ row }">{{ row.location.name }}</template>
-        </el-table-column>
-        <el-table-column label="Warranty ends" width="125">
-          <template #default="{ row }">{{ fmtDate(row.warranty_end) }}</template>
-        </el-table-column>
-        <el-table-column v-for="f in listFields" :key="f.key" :label="f.label" min-width="115">
-          <template #default="{ row }">{{ showValue(f, row.attributes[f.key]) }}</template>
-        </el-table-column>
+        <template v-if="deleted">
+          <el-table-column label="Deleted on" width="160">
+            <template #default="{ row }">{{ fmtDateTime(row.deleted_at) }}</template>
+          </el-table-column>
+          <el-table-column label="Deleted by" min-width="140">
+            <template #default="{ row }">{{ row.deleted_by?.display_name ?? '—' }}</template>
+          </el-table-column>
+          <el-table-column label="Reason" min-width="220" prop="delete_reason" show-overflow-tooltip />
+        </template>
+        <template v-else>
+          <el-table-column label="Status" width="115">
+            <template #default="{ row }"><ItemStatusTag :status="row.status" /></template>
+          </el-table-column>
+          <el-table-column label="Location" min-width="170">
+            <template #default="{ row }">{{ row.location.name }}</template>
+          </el-table-column>
+          <el-table-column label="Warranty ends" width="125">
+            <template #default="{ row }">{{ fmtDate(row.warranty_end) }}</template>
+          </el-table-column>
+          <el-table-column v-for="f in listFields" :key="f.key" :label="f.label" min-width="115">
+            <template #default="{ row }">{{ showValue(f, row.attributes[f.key]) }}</template>
+          </el-table-column>
+        </template>
       </el-table>
 
       <el-pagination
@@ -322,6 +357,14 @@ onMounted(async () => {
 .chips button.warn[aria-pressed='true'] {
   background: var(--erf-warn);
   border-color: var(--erf-warn);
+}
+.chips button.gone {
+  border-style: dashed;
+}
+.chips button.gone[aria-pressed='true'] {
+  background: var(--erf-muted);
+  border-color: var(--erf-muted);
+  border-style: solid;
 }
 .selection {
   display: flex;

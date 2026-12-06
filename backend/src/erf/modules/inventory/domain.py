@@ -29,6 +29,7 @@ class MovementKind(StrEnum):
     DEPLOY = "DEPLOY"
     RETURN = "RETURN"
     DELETE = "DELETE"
+    RESTORE = "RESTORE"
 
 
 class WithdrawalStatus(StrEnum):

@@ -77,6 +77,8 @@ class InventorySummary(Schema):
 
     counts: StatusCounts
     warranty_ending: int
+    # How many deleted items match the filters; only for people who may delete items.
+    deleted: int | None = None
 
 
 class ItemOut(Schema):
@@ -96,6 +98,10 @@ class ItemOut(Schema):
     attributes: dict[str, Any]
     remarks: str | None
     version: int
+    # Set only for a deleted item.
+    deleted_at: datetime | None = None
+    deleted_by: UserRef | None = None
+    delete_reason: str | None = None
 
 
 class MovementOut(Schema):
@@ -122,9 +128,6 @@ class WithdrawalRef(Schema):
 class ItemDetailOut(ItemOut):
     history: list[MovementOut]
     open_withdrawal: WithdrawalRef | None
-    deleted_at: datetime | None
-    deleted_by: UserRef | None
-    delete_reason: str | None
 
 
 class ItemUpdateIn(Schema):
@@ -136,6 +139,11 @@ class ItemUpdateIn(Schema):
 
 
 class ItemDeleteIn(Schema):
+    version: int
+    reason: str = Field(min_length=1, max_length=2000)
+
+
+class ItemRestoreIn(Schema):
     version: int
     reason: str = Field(min_length=1, max_length=2000)
 

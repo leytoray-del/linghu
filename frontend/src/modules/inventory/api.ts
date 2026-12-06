@@ -29,6 +29,7 @@ function itemQuery(f: ItemFilter): URLSearchParams {
   }
   f.status?.forEach((s) => qs.append('status', s))
   if (f.q) qs.set('q', f.q)
+  if (f.deleted) qs.set('deleted', 'true')
   return qs
 }
 
@@ -44,7 +45,14 @@ export const inventoryApi = {
   lookups: () => http.get<InventoryLookups>('/inventory/lookups').then((r) => r.data),
   items: (f: ItemFilter) => http.get<ItemPage>(`/inventory/items?${itemQuery(f)}`).then((r) => r.data),
   summary: (f: ItemFilter) => {
-    const qs = itemQuery({ ...f, status: undefined, page: undefined, page_size: undefined, warranty_within_days: undefined })
+    const qs = itemQuery({
+      ...f,
+      status: undefined,
+      page: undefined,
+      page_size: undefined,
+      warranty_within_days: undefined,
+      deleted: undefined,
+    })
     return http.get<InventorySummary>(`/inventory/summary?${qs}`).then((r) => r.data)
   },
   item: (id: number) => http.get<ItemDetail>(`/inventory/items/${id}`).then((r) => r.data),
@@ -62,6 +70,8 @@ export const inventoryApi = {
   ) => http.put<ItemDetail>(`/inventory/items/${id}`, body).then((r) => r.data),
   deleteItem: (id: number, version: number, reason: string) =>
     http.post<ItemDetail>(`/inventory/items/${id}/delete`, { version, reason }).then((r) => r.data),
+  restoreItem: (id: number, version: number, reason: string) =>
+    http.post<ItemDetail>(`/inventory/items/${id}/restore`, { version, reason }).then((r) => r.data),
   returnItem: (id: number, version: number, locationId: number, reason: string | null) =>
     http.post<ItemDetail>(`/inventory/items/${id}/return`, { version, location_id: locationId, reason }).then((r) => r.data),
   registerDevices: (body: DeliveryInput) => http.post<Delivery>('/inventory/deliveries', body).then((r) => r.data),

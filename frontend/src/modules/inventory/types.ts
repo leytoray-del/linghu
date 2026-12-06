@@ -58,6 +58,8 @@ export interface StatusCounts {
 export interface InventorySummary {
   counts: StatusCounts
   warranty_ending: number
+  /** How many deleted items match the filters; null for people who may not delete items. */
+  deleted: number | null
 }
 
 export interface Item {
@@ -77,6 +79,10 @@ export interface Item {
   attributes: Record<string, AttributeValue>
   remarks: string | null
   version: number
+  /** Set only for a deleted item. */
+  deleted_at: string | null
+  deleted_by: UserRef | null
+  delete_reason: string | null
 }
 
 export interface Movement {
@@ -97,9 +103,6 @@ export interface Movement {
 export interface ItemDetail extends Item {
   history: Movement[]
   open_withdrawal: { id: number; request_no: string; status: WithdrawalStatus } | null
-  deleted_at: string | null
-  deleted_by: UserRef | null
-  delete_reason: string | null
 }
 
 export interface DeliveryItemInput {
@@ -150,6 +153,8 @@ export interface ItemFilter {
   status?: ItemStatus[]
   q?: string
   warranty_within_days?: number
+  /** Only deleted items (for people who may delete items). */
+  deleted?: boolean
   page?: number
   page_size?: number
 }

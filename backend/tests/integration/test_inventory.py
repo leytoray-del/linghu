@@ -445,3 +445,58 @@ def test_projects_and_locations_are_shared_records(login) -> None:  # type: igno
     r = admin.post("/locations", json={"name": "nec store, level 3", "kind": "STORE"})
     assert r.status_code == 409
     assert login(ENGINEER).get("/projects").status_code == 200
+
+
+def test_deleted_items_can_be_listed_and_restored(login) -> None:  # type: ignore[no-untyped-def]
+    admin, editor = login(ADMIN), login(CLERK)
+    item_id = admin.get("/inventory/items/check-serial", params={"serial": "FRX24A0196"}).json()["item_id"]
+    item = admin.get(f"/inventory/items/{item_id}").json()
+    status_before = item["status"]
+    assert admin.get("/inventory/summary").json()["deleted"] == 0
+    assert editor.get("/inventory/summary").json()["deleted"] is None, (
+        "only people who may delete see the count"
+    )
+    deleted = admin.post(
+        f"/inventory/items/{item_id}/delete", json={"version": item["version"], "reason": "Wrong project."}
+    ).json()
+
+    # The deleted list: only for people who may delete items, newest first, with who and why.
+    assert editor.get("/inventory/items", params={"deleted": "true"}).status_code == 403
+    listed = admin.get("/inventory/items", params={"deleted": "true"}).json()
+    assert listed["total"] == 1 and listed["items"][0]["serial_no"] == "FRX24A0196"
+    assert listed["items"][0]["delete_reason"] == "Wrong project."
+    assert listed["items"][0]["deleted_by"]["id"] and listed["items"][0]["deleted_at"]
+    assert admin.get("/inventory/summary").json()["deleted"] == 1
+    assert (
+        admin.get("/inventory/items", params={"deleted": "true", "q": "nothing-like-this"}).json()["total"]
+        == 0
+    )
+
+    # Restoring: only for people who may delete, only a deleted item, with the current version and a reason.
+    body = {"version": deleted["version"], "reason": "Deleted by mistake."}
+    assert editor.post(f"/inventory/items/{item_id}/restore", json=body).status_code == 403
+    assert admin.post(f"/inventory/items/{item_id}/restore", json={**body, "reason": ""}).status_code == 422
+    stale = admin.post(f"/inventory/items/{item_id}/restore", json={**body, "version": item["version"]})
+    assert stale.status_code == 409
+    r = admin.post(f"/inventory/items/{item_id}/restore", json=body)
+    assert r.status_code == 200
+    restored = r.json()
+    assert (
+        restored["deleted_at"] is None
+        and restored["deleted_by"] is None
+        and restored["delete_reason"] is None
+    )
+    assert restored["status"] == status_before
+    assert [m["kind"] for m in restored["history"][:2]] == ["RESTORE", "DELETE"]
+    assert restored["history"][0]["reason"] == "Deleted by mistake."
+    assert admin.get("/inventory/items", params={"q": "FRX24A0196"}).json()["total"] == 1, "back in the lists"
+    assert admin.get("/inventory/items", params={"deleted": "true"}).json()["total"] == 0
+    again = admin.post(f"/inventory/items/{item_id}/restore", json={**body, "version": restored["version"]})
+    assert again.status_code == 422, "an item that is not deleted cannot be restored"
+    # A restored item can be changed again.
+    assert (
+        admin.post(
+            f"/inventory/items/{item_id}/delete", json={"version": restored["version"], "reason": "x"}
+        ).status_code
+        == 200
+    )

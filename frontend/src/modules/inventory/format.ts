@@ -20,6 +20,7 @@ export const MOVEMENT_LABEL: Record<string, string> = {
   DEPLOY: 'Deployed',
   RETURN: 'Returned to stock',
   DELETE: 'Deleted',
+  RESTORE: 'Restored',
 }
 
 export const WITHDRAWAL_STATUS_LABEL: Record<WithdrawalStatus, string> = {

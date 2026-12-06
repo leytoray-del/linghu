@@ -40,6 +40,10 @@ const saving = ref(false)
 // ---- delete and return ----
 const deleteOpen = ref(false)
 const deleteReason = ref('')
+const restoreOpen = ref(false)
+const restoreReason = ref('')
+// Restoring is for a deleted item, by the people who may delete items.
+const canRestore = computed(() => !!item.value?.deleted_at && auth.can('inventory.delete'))
 const returnOpen = ref(false)
 const returnStore = ref<number | null>(null)
 const returnReason = ref('')
@@ -107,6 +111,19 @@ const confirmDelete = () =>
     () => (deleteOpen.value = false),
   )
 
+const confirmRestore = () =>
+  run(
+    () => inventoryApi.restoreItem(item.value!.id, item.value!.version, restoreReason.value.trim()),
+    'Item restored. It is back in the inventory.',
+    () => (restoreOpen.value = false),
+  )
+
+function openRestore(): void {
+  restoreReason.value = ''
+  reset()
+  restoreOpen.value = true
+}
+
 const confirmReturn = () =>
   run(
     () => inventoryApi.returnItem(item.value!.id, item.value!.version, returnStore.value!, returnReason.value.trim() || null),
@@ -151,11 +168,16 @@ function changeText(c: { from: AttributeValue; to: AttributeValue }): string {
         <el-button v-if="can('inventory.return') && item.status === 'DEPLOYED'" type="primary" @click="openReturn">Return to stock</el-button>
         <el-button v-if="can('inventory.edit')" @click="openEdit">Edit</el-button>
         <el-button v-if="can('inventory.delete') && item.status !== 'REQUESTED'" type="danger" plain @click="openDelete">Delete</el-button>
+        <el-button v-if="canRestore" type="primary" @click="openRestore">Restore</el-button>
       </div>
     </div>
 
     <el-alert v-if="item.deleted_at" type="error" :closable="false" show-icon :title="`Deleted on ${fmtDateTime(item.deleted_at)} by ${item.deleted_by?.display_name ?? 'someone'}`">
-      <template #default>{{ item.delete_reason }}. The item no longer appears in the inventory; its record and history are kept.</template>
+      <template #default>
+        Reason: {{ item.delete_reason }}<br />
+        The item no longer appears in the inventory; its record and history are kept.
+        <template v-if="canRestore">If it was deleted by mistake, restore it to bring it back.</template>
+      </template>
     </el-alert>
     <el-alert v-else-if="item.open_withdrawal" type="info" :closable="false" show-icon>
       <template #title>
@@ -254,6 +276,23 @@ function changeText(c: { from: AttributeValue; to: AttributeValue }): string {
       <template #footer>
         <el-button @click="deleteOpen = false">Cancel</el-button>
         <el-button type="danger" :loading="saving" :disabled="!deleteReason.trim()" @click="confirmDelete">Delete</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="restoreOpen" :title="`Restore ${item.serial_no}?`" width="min(480px, 96vw)">
+      <p class="muted">
+        The item comes back into the inventory with the same project, location and status it had when it was deleted.
+        The restoration is recorded in its history.
+      </p>
+      <el-form label-position="top">
+        <el-form-item label="Reason" required :error="errors.reason" for="restore-reason">
+          <el-input id="restore-reason" v-model="restoreReason" type="textarea" :autosize="{ minRows: 2 }" maxlength="2000" placeholder="For example: deleted by mistake" />
+        </el-form-item>
+        <el-alert v-if="formError" :title="formError" type="error" :closable="false" show-icon />
+      </el-form>
+      <template #footer>
+        <el-button @click="restoreOpen = false">Cancel</el-button>
+        <el-button type="primary" :loading="saving" :disabled="!restoreReason.trim()" @click="confirmRestore">Restore</el-button>
       </template>
     </el-dialog>
   </div>

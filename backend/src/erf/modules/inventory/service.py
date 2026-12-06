@@ -48,6 +48,7 @@ from erf.modules.inventory.schemas import (
     ItemDeleteIn,
     ItemDetailOut,
     ItemOut,
+    ItemRestoreIn,
     ItemReturnIn,
     ItemUpdateIn,
     ModelIn,
@@ -79,7 +80,7 @@ def category_out(c: InvCategory) -> CategoryOut:
     )
 
 
-def item_out(i: InvItem) -> ItemOut:
+def item_out(i: InvItem, deleted_by: User | None = None) -> ItemOut:
     return ItemOut(
         id=i.id,
         serial_no=i.serial_no,
@@ -97,6 +98,9 @@ def item_out(i: InvItem) -> ItemOut:
         attributes=dict(i.attributes or {}),
         remarks=i.remarks,
         version=i.version,
+        deleted_at=i.deleted_at,
+        deleted_by=user_ref(deleted_by) if deleted_by else None,
+        delete_reason=i.delete_reason,
     )
 
 
@@ -262,9 +266,13 @@ class InventoryService:
         location_id: int | None,
         q: str | None,
         warranty_within_days: int | None = None,
+        deleted: bool = False,
     ) -> Select[InvItem]:
-        """Items matching the filters, excluding deleted items. The status filter is applied separately."""
-        query = select(InvItem).where(InvItem.deleted_at.is_(None))
+        """Items matching the filters. Deleted items are left out, unless ``deleted`` asks for only those.
+        The status filter is applied separately."""
+        query = select(InvItem).where(
+            InvItem.deleted_at.is_not(None) if deleted else InvItem.deleted_at.is_(None)
+        )
         if project_id:
             query = query.where(InvItem.project_id == project_id)
         if category_id:
@@ -301,6 +309,7 @@ class InventoryService:
         location_id: int | None = None,
         q: str | None = None,
         warranty_within_days: int | None = None,
+        deleted: bool = False,
         page: int = 1,
         page_size: int = 50,
     ) -> Page[ItemOut]:
@@ -311,15 +320,27 @@ class InventoryService:
             location_id=location_id,
             q=q,
             warranty_within_days=warranty_within_days,
+            deleted=deleted,
         )
         if status:
             query = query.where(InvItem.status.in_([s.value for s in status]))
         total = self.s.scalar(select(func.count()).select_from(query.subquery())) or 0
-        order = InvItem.warranty_end if warranty_within_days is not None else InvItem.serial_no
-        rows = self.s.scalars(
-            query.order_by(order, InvItem.id).offset((page - 1) * page_size).limit(page_size)
+        if deleted:
+            # The most recently deleted first.
+            query = query.order_by(InvItem.deleted_at.desc(), InvItem.id.desc())
+        elif warranty_within_days is not None:
+            query = query.order_by(InvItem.warranty_end, InvItem.id)
+        else:
+            query = query.order_by(InvItem.serial_no, InvItem.id)
+        rows = list(self.s.scalars(query.offset((page - 1) * page_size).limit(page_size)))
+        ids = {i.deleted_by_id for i in rows if i.deleted_by_id}
+        people = {u.id: u for u in self.s.scalars(select(User).where(User.id.in_(ids)))} if ids else {}
+        return Page(
+            items=[item_out(i, people.get(i.deleted_by_id) if i.deleted_by_id else None) for i in rows],
+            total=total,
+            page=page,
+            page_size=page_size,
         )
-        return Page(items=[item_out(i) for i in rows], total=total, page=page, page_size=page_size)
 
     def summary(
         self,
@@ -329,8 +350,10 @@ class InventoryService:
         model_id: int | None = None,
         location_id: int | None = None,
         q: str | None = None,
+        include_deleted: bool = False,
     ) -> InventorySummary:
-        """Counts by status for the current filters, and how many warranties end soon."""
+        """Counts by status for the current filters, and how many warranties end soon. With
+        ``include_deleted``, also how many deleted items match the filters."""
         base = self._item_query(
             project_id=project_id, category_id=category_id, model_id=model_id, location_id=location_id, q=q
         ).subquery()
@@ -348,9 +371,21 @@ class InventoryService:
             q=q,
             warranty_within_days=WARRANTY_SOON_DAYS,
         )
+        deleted_count: int | None = None
+        if include_deleted:
+            gone = self._item_query(
+                project_id=project_id,
+                category_id=category_id,
+                model_id=model_id,
+                location_id=location_id,
+                q=q,
+                deleted=True,
+            )
+            deleted_count = self.s.scalar(select(func.count()).select_from(gone.subquery())) or 0
         return InventorySummary(
             counts=counts,
             warranty_ending=self.s.scalar(select(func.count()).select_from(ending.subquery())) or 0,
+            deleted=deleted_count,
         )
 
     def _item(self, item_id: int) -> InvItem:
@@ -395,16 +430,13 @@ class InventoryService:
         w = self._open_withdrawal(i.id)
         deleted_by = self.s.get(User, i.deleted_by_id) if i.deleted_by_id else None
         return ItemDetailOut(
-            **item_out(i).model_dump(),
+            **item_out(i, deleted_by).model_dump(),
             history=[
                 movement_out(m, numbers.get(m.withdrawal_id) if m.withdrawal_id else None) for m in history
             ],
             open_withdrawal=WithdrawalRef(id=w.id, request_no=w.request_no, status=WithdrawalStatus(w.status))
             if w
             else None,
-            deleted_at=i.deleted_at,
-            deleted_by=user_ref(deleted_by) if deleted_by else None,
-            delete_reason=i.delete_reason,
         )
 
     def find_by_serial(self, serial: str) -> InvItem | None:
@@ -511,6 +543,24 @@ class InventoryService:
         i.delete_reason = reason
         self.s.flush()
         self._record(i, user, MovementKind.DELETE, from_status=i.status, to_status=i.status, reason=reason)
+        self.s.flush()
+        return self.item_detail(i.id)
+
+    def restore_item(self, user: User, item_id: int, data: ItemRestoreIn) -> ItemDetailOut:
+        """Bring a deleted item back into the inventory, as it was when it was deleted."""
+        i = self._item(item_id)
+        if i.deleted_at is None:
+            raise ValidationFailed("This item is not deleted.")
+        if i.version != data.version:
+            raise Conflict(
+                "Someone else changed this item after you opened it. Refresh the page and try again."
+            )
+        reason = data.reason.strip()
+        i.deleted_at = None
+        i.deleted_by_id = None
+        i.delete_reason = None
+        self.s.flush()
+        self._record(i, user, MovementKind.RESTORE, from_status=i.status, to_status=i.status, reason=reason)
         self.s.flush()
         return self.item_detail(i.id)
 

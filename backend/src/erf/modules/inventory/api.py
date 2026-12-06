@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Query, Response, status
 
 from erf.api.deps import Ctx, require_permission
+from erf.core.errors import Forbidden
 from erf.db.models import User
 from erf.domain.permissions import Permission
 from erf.modules.inventory.domain import ItemStatus, WithdrawalStatus
@@ -20,6 +21,7 @@ from erf.modules.inventory.schemas import (
     ItemDeleteIn,
     ItemDetailOut,
     ItemOut,
+    ItemRestoreIn,
     ItemReturnIn,
     ItemUpdateIn,
     ModelIn,
@@ -40,6 +42,7 @@ from erf.modules.inventory.withdrawals import WithdrawalService
 from erf.schemas.common import Page
 from erf.schemas.org import LocationOut
 from erf.services.org_service import location_out
+from erf.services.permission_service import can
 
 router = APIRouter(prefix="/inventory", tags=["inventory"])
 Viewer = Annotated[User, Depends(require_permission(Permission.INVENTORY_VIEW))]
@@ -68,9 +71,13 @@ def items(
     item_status: Annotated[list[ItemStatus] | None, Query(alias="status")] = None,
     q: str | None = None,
     warranty_within_days: Annotated[int | None, Query(ge=0, le=3650)] = None,
+    deleted: bool = False,
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> Page[ItemOut]:
+    """Items matching the filters. With ``deleted``, only deleted items, for people who may delete items."""
+    if deleted and not can(ctx.session, user, Permission.INVENTORY_DELETE):
+        raise Forbidden("You do not have permission to see deleted items.")
     return InventoryService(ctx).list_items(
         project_id=project_id,
         category_id=category_id,
@@ -79,6 +86,7 @@ def items(
         status=item_status,
         q=q,
         warranty_within_days=warranty_within_days,
+        deleted=deleted,
         page=page,
         page_size=page_size,
     )
@@ -95,7 +103,12 @@ def summary(
     q: str | None = None,
 ) -> InventorySummary:
     return InventoryService(ctx).summary(
-        project_id=project_id, category_id=category_id, model_id=model_id, location_id=location_id, q=q
+        project_id=project_id,
+        category_id=category_id,
+        model_id=model_id,
+        location_id=location_id,
+        q=q,
+        include_deleted=can(ctx.session, user, Permission.INVENTORY_DELETE),
     )
 
 
@@ -126,6 +139,12 @@ def update_item(item_id: int, body: ItemUpdateIn, user: Editor, ctx: Ctx) -> Ite
 @router.post("/items/{item_id}/delete", response_model=ItemDetailOut)
 def delete_item(item_id: int, body: ItemDeleteIn, user: Deleter, ctx: Ctx) -> ItemDetailOut:
     return InventoryService(ctx).delete_item(user, item_id, body)
+
+
+@router.post("/items/{item_id}/restore", response_model=ItemDetailOut)
+def restore_item(item_id: int, body: ItemRestoreIn, user: Deleter, ctx: Ctx) -> ItemDetailOut:
+    """Bring a deleted item back into the inventory. The restoration is recorded in its history."""
+    return InventoryService(ctx).restore_item(user, item_id, body)
 
 
 @router.post("/items/{item_id}/return", response_model=ItemDetailOut)
