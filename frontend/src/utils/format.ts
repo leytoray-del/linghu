@@ -56,6 +56,7 @@ export const EVENT_LABEL: Record<string, string> = {
   CHANGE_REJECT: 'Rejected the change',
   CHANGE_WITHDRAW: 'Withdrew the change request',
   REASSIGN: 'Changed the reviewers',
+  IMPORT: 'Imported from the old form',
 }
 
 export const PCT_OPTIONS = [100, 75, 50, 25]

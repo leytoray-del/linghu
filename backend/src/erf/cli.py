@@ -118,6 +118,35 @@ def cmd_clear_demo(args: argparse.Namespace) -> None:
     print("Demo data cleared.")
 
 
+def cmd_find_users(args: argparse.Namespace) -> None:
+    """Report whether accounts exist for people named by fingerprint prefixes. Changes nothing, and prints
+    no names or email addresses, so that the output can appear in a public log."""
+    from sqlalchemy import select
+
+    from erf.api.container import Container
+    from erf.db.models import User
+    from erf.db.session import session_scope
+    from erf.services.demo_cleanup import fingerprint
+
+    prefixes = [p.strip().lower() for p in args.fp if p.strip()]
+    if not prefixes or any(len(p) < 10 for p in prefixes):
+        sys.exit("Give at least one fingerprint prefix of 10 or more characters with --fp.")
+    with session_scope(Container.build(get_settings()).factory) as session:
+        users = list(session.scalars(select(User)))
+        print(f"Accounts in the system: {len(users)} ({sum(1 for u in users if u.is_active)} active)")
+        missing = 0
+        for p in prefixes:
+            found = [u for u in users if fingerprint(u.email).startswith(p)]
+            if not found:
+                missing += 1
+                print(f"{p}: no account")
+            else:
+                state = "active" if all(u.is_active for u in found) else "INACTIVE"
+                print(f"{p}: account found ({state})")
+        print(f"Found {len(prefixes) - missing} of {len(prefixes)}.")
+        session.rollback()
+
+
 def cmd_run_jobs(_: argparse.Namespace) -> None:
     from erf.api.container import Container
     from erf.infrastructure.mail.senders import build_sender
@@ -140,6 +169,10 @@ def main(argv: list[str] | None = None) -> None:
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("migrate", help="Apply database migrations.").set_defaults(func=cmd_migrate)
+
+    p = sub.add_parser("find-users", help="Check that accounts exist, by email fingerprint. Changes nothing.")
+    p.add_argument("--fp", action="append", default=[], help="A fingerprint prefix (repeatable).")
+    p.set_defaults(func=cmd_find_users)
 
     p = sub.add_parser("seed", help="Load reference data, and optionally demo accounts and requests.")
     p.add_argument("--demo", action="store_true", help="Also create demo accounts and requests.")

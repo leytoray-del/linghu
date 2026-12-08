@@ -8,6 +8,7 @@ import CategoriesTab from '@/modules/inventory/admin/CategoriesTab.vue'
 import ModelsTab from '@/modules/inventory/admin/ModelsTab.vue'
 
 import EmailTab from './EmailTab.vue'
+import HistoryImportTab from './HistoryImportTab.vue'
 import HolidaysTab from './HolidaysTab.vue'
 import LocationsTab from './LocationsTab.vue'
 import ProjectsTab from './ProjectsTab.vue'
@@ -64,7 +65,15 @@ const ALL_GROUPS: Group[] = [
   {
     title: 'System',
     permission: 'core.admin',
-    sections: [{ key: 'email', label: 'Email delivery', hint: 'Sending status, test email and retries.', component: EmailTab }],
+    sections: [
+      { key: 'email', label: 'Email delivery', hint: 'Sending status, test email and retries.', component: EmailTab },
+      {
+        key: 'history',
+        label: 'Import request history',
+        hint: 'Bring in requests made with the old Microsoft Forms form, from its Excel export.',
+        component: HistoryImportTab,
+      },
+    ],
   },
 ]
 const auth = useAuthStore()

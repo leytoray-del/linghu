@@ -4,6 +4,7 @@ name: Maintenance
 #   TASK=clear-demo-check  Reports what clearing the demo data would remove. Changes nothing.
 #   TASK=clear-demo        Backs up the database, then removes the demo data and every user except the
 #                          people named in KEEP (SHA-256 fingerprints of an email address or full name).
+#   TASK=find-users        Reports whether accounts exist for the people named in KEEP. Changes nothing.
 #   TASK=done              Nothing runs.
 on:
   push:
@@ -47,6 +48,11 @@ jobs:
           case "$TASK" in
             clear-demo-check)
               erf clear-demo "${ARGS[@]}"
+              ;;
+            find-users)
+              FP=()
+              for k in "$@"; do FP+=(--fp "$k"); done
+              erf find-users "${FP[@]}"
               ;;
             clear-demo)
               # A backup that the daily rotation never deletes.

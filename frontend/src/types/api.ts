@@ -453,3 +453,25 @@ export interface RoleInfo {
   permissions: string[]
   user_count: number
 }
+
+// Importing historical requests from the old form
+export interface HistoryImportRow {
+  line: number
+  form_id: string
+  request_no: string | null
+  requester: string
+  project_name: string
+  problem: string | null
+  notes: string[]
+}
+
+export interface HistoryImportResult {
+  applied: boolean
+  total: number
+  importable: number
+  already_imported: number
+  skipped: number
+  corrected: number
+  man_days: number
+  rows: HistoryImportRow[]
+}

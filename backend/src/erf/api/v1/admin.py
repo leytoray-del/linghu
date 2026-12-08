@@ -16,6 +16,8 @@ from erf.repositories.users import TeamRepository, UserRepository
 from erf.schemas.admin import (
     EmailTestIn,
     EmailTestOut,
+    HistoryImportIn,
+    HistoryImportOut,
     HolidayAdminOut,
     HolidayIn,
     OutboxSummary,
@@ -35,6 +37,7 @@ from erf.schemas.admin import (
 from erf.schemas.auth import TeamBrief
 from erf.schemas.roles import RoleIn, RoleOut, RolesOut
 from erf.services.admin_service import AdminService
+from erf.services.request_history_import import RequestHistoryImport
 from erf.services.role_service import RoleService
 from erf.services.user_import_service import UserImportService
 
@@ -86,6 +89,16 @@ def import_users(body: UserImportIn, admin: Admin, ctx: Ctx) -> UserImportOut:
     except (binascii.Error, ValueError):
         raise ValidationFailed("This file could not be read. Choose the Excel file again.") from None
     return UserImportService(ctx).run(content, body.initial_password, apply=body.apply)
+
+
+@router.post("/requests/import-history", response_model=HistoryImportOut)
+def import_request_history(body: HistoryImportIn, admin: Admin, ctx: Ctx) -> HistoryImportOut:
+    """Check, and with ``apply`` import, requests from the old form's Excel export. Nobody is emailed."""
+    try:
+        content = base64.b64decode(body.file_base64, validate=True)
+    except (binascii.Error, ValueError):
+        raise ValidationFailed("This file could not be read. Choose the Excel file again.") from None
+    return RequestHistoryImport(ctx).run(content, apply=body.apply)
 
 
 @router.put("/users/{user_id}", response_model=UserOut)

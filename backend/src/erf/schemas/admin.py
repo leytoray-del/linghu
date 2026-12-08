@@ -154,3 +154,32 @@ class UserImportOut(Schema):
     unchanged: int
     errors: int
     rows: list[UserImportRow]
+
+
+class HistoryImportIn(Schema):
+    """The Excel file exported from the old resource request form, sent as base64."""
+
+    file_base64: str = Field(min_length=1, max_length=6_000_000)
+    apply: bool = False
+
+
+class HistoryImportRow(Schema):
+    line: int
+    form_id: str
+    request_no: str | None
+    requester: str
+    project_name: str
+    problem: str | None
+    notes: list[str]
+
+
+class HistoryImportOut(Schema):
+    applied: bool
+    total: int
+    importable: int
+    already_imported: int
+    skipped: int
+    corrected: int
+    man_days: float
+    # Only the rows that are skipped or corrected.
+    rows: list[HistoryImportRow]

@@ -29,6 +29,7 @@ import type {
   RequestStatus,
   RequestSummary,
   TaskInboxItem,
+  HistoryImportResult,
   UserImportResult,
 } from '@/types/api'
 
@@ -154,6 +155,10 @@ export const adminApi = {
       .post<{ user: AdminUser; temporary_password: string }>(`/admin/users/${id}/reset-password`)
       .then((r) => r.data),
   userImportTemplateUrl: '/api/v1/admin/users/import-template.xlsx',
+  importHistory: (fileBase64: string, apply: boolean) =>
+    http
+      .post<HistoryImportResult>('/admin/requests/import-history', { file_base64: fileBase64, apply })
+      .then((r) => r.data),
   importUsers: (fileBase64: string, initialPassword: string, apply: boolean) =>
     http
       .post<UserImportResult>('/admin/users/import', {
