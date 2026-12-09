@@ -14,6 +14,7 @@ from erf.db.models import User
 from erf.db.session import session_scope
 from erf.domain.enums import Role
 from erf.domain.permissions import Permission
+from erf.services import audit
 from erf.services.auth_service import AuthService
 from erf.services.context import ServiceContext
 from erf.services.permission_service import can
@@ -50,6 +51,7 @@ def current_user(request: Request, ctx: Ctx) -> User:
                 "The request could not be verified. Refresh the page and try again.", code="csrf_failed"
             )
     request.state.user_id = user.id
+    audit.set_actor(ctx.session, user.id, user.display_name)
     return user
 
 

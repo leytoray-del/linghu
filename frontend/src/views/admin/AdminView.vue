@@ -7,6 +7,7 @@ import { useAuthStore } from '@/stores/auth'
 import CategoriesTab from '@/modules/inventory/admin/CategoriesTab.vue'
 import ModelsTab from '@/modules/inventory/admin/ModelsTab.vue'
 
+import AuditTab from './AuditTab.vue'
 import EmailTab from './EmailTab.vue'
 import HistoryImportTab from './HistoryImportTab.vue'
 import HolidaysTab from './HolidaysTab.vue'
@@ -23,6 +24,8 @@ interface Section {
   label: string
   hint: string
   component: Component
+  /** Shown to system administrators only, whatever permissions other roles are given. */
+  adminOnly?: boolean
 }
 
 interface Group {
@@ -66,6 +69,13 @@ const ALL_GROUPS: Group[] = [
     title: 'System',
     permission: 'core.admin',
     sections: [
+      {
+        key: 'audit',
+        label: 'Audit log',
+        hint: 'Every record that was added, changed or deleted, who did it and when.',
+        component: AuditTab,
+        adminOnly: true,
+      },
       { key: 'email', label: 'Email delivery', hint: 'Sending status, test email and retries.', component: EmailTab },
       {
         key: 'history',
@@ -78,7 +88,11 @@ const ALL_GROUPS: Group[] = [
 ]
 const auth = useAuthStore()
 /** Only the groups the person's permissions open. */
-const GROUPS = computed(() => ALL_GROUPS.filter((g) => auth.can(g.permission)))
+const GROUPS = computed(() =>
+  ALL_GROUPS.filter((g) => auth.can(g.permission))
+    .map((g) => ({ ...g, sections: g.sections.filter((s) => !s.adminOnly || auth.hasRole('ADMIN')) }))
+    .filter((g) => g.sections.length > 0),
+)
 const ALL = computed(() => GROUPS.value.flatMap((g) => g.sections))
 
 const route = useRoute()

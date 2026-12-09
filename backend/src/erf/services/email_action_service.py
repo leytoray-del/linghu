@@ -17,7 +17,7 @@ from erf.schemas.requests import (
     EmailActionOut,
     EmailActionResult,
 )
-from erf.services import presenters
+from erf.services import audit, presenters
 from erf.services.action_links import action_secret
 from erf.services.context import ServiceContext
 from erf.services.request_service import RequestService
@@ -163,6 +163,7 @@ class EmailActionService:
         task, _ = self._task(token)
         r = task.request
         user = task.assignee
+        audit.set_actor(self.s, user.id, user.display_name)
         specs = [(a.engineer_id, a.allocation_pct) for a in allocations]
         workflow = WorkflowService(self.ctx)
         if task.step == ApprovalStep.CHANGE_REVIEW.value:

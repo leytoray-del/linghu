@@ -2,14 +2,15 @@ from __future__ import annotations
 
 import base64
 import binascii
+from datetime import date
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Response, status
 
-from erf.api.deps import Ctx, require_permission
+from erf.api.deps import Ctx, require_permission, require_roles
 from erf.core.errors import ValidationFailed
 from erf.db.models import User
-from erf.domain.enums import OutboxStatus
+from erf.domain.enums import OutboxStatus, Role
 from erf.domain.permissions import Permission
 from erf.repositories.settings import SupportTypeRepository
 from erf.repositories.users import TeamRepository, UserRepository
@@ -34,9 +35,12 @@ from erf.schemas.admin import (
     UserOut,
     UserUpdateIn,
 )
+from erf.schemas.audit import AuditEntryOut, AuditMetaOut
 from erf.schemas.auth import TeamBrief
+from erf.schemas.common import Page
 from erf.schemas.roles import RoleIn, RoleOut, RolesOut
 from erf.services.admin_service import AdminService
+from erf.services.audit_query import AuditQuery
 from erf.services.request_history_import import RequestHistoryImport
 from erf.services.role_service import RoleService
 from erf.services.user_import_service import UserImportService
@@ -44,6 +48,9 @@ from erf.services.user_import_service import UserImportService
 router = APIRouter(prefix="/admin", tags=["admin"])
 Admin = Annotated[User, Depends(require_permission(Permission.CORE_ADMIN))]
 ResourceAdmin = Annotated[User, Depends(require_permission(Permission.RESOURCES_ADMIN))]
+# The audit log is for system administrators only: it is tied to the Administrator role, not to a permission,
+# so it cannot be granted to another role on the Roles and permissions screen.
+SystemAdmin = Annotated[User, Depends(require_roles(Role.ADMIN))]
 
 
 def user_out(u: User) -> UserOut:
@@ -89,6 +96,43 @@ def import_users(body: UserImportIn, admin: Admin, ctx: Ctx) -> UserImportOut:
     except (binascii.Error, ValueError):
         raise ValidationFailed("This file could not be read. Choose the Excel file again.") from None
     return UserImportService(ctx).run(content, body.initial_password, apply=body.apply)
+
+
+@router.get("/audit", response_model=Page[AuditEntryOut])
+def audit_log(
+    admin: SystemAdmin,
+    ctx: Ctx,
+    category: str | None = None,
+    action: str | None = None,
+    entity: str | None = None,
+    entity_id: str | None = None,
+    actor_id: int | None = None,
+    system_only: bool = False,
+    q: str | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    page: int = 1,
+    page_size: int = 50,
+) -> Page[AuditEntryOut]:
+    """Every record that was created, changed or deleted, newest first."""
+    return AuditQuery(ctx).search(
+        category=category,
+        action=action,
+        entity=entity,
+        entity_id=entity_id,
+        actor_id=actor_id,
+        system_only=system_only,
+        q=q,
+        date_from=date_from,
+        date_to=date_to,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get("/audit/meta", response_model=AuditMetaOut)
+def audit_meta(admin: SystemAdmin, ctx: Ctx) -> AuditMetaOut:
+    return AuditQuery(ctx).meta()
 
 
 @router.post("/requests/import-history", response_model=HistoryImportOut)

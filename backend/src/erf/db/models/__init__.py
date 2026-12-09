@@ -1,5 +1,6 @@
 """Importing this package registers every model on ``Base.metadata``."""
 
+from erf.db.models.audit import AuditLog
 from erf.db.models.org import Location, Project
 from erf.db.models.request import RequestPreferredEngineer, ResourceRequest
 from erf.db.models.role import KnownPermission, RolePermission, RoleRow
@@ -16,6 +17,7 @@ from erf.db.models.workflow import (
 
 __all__ = [
     "ApprovalTask",
+    "AuditLog",
     "Holiday",
     "KnownPermission",
     "Location",

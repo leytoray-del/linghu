@@ -475,3 +475,42 @@ export interface HistoryImportResult {
   man_days: number
   rows: HistoryImportRow[]
 }
+
+export interface AuditEntry {
+  id: number
+  occurred_at: string
+  actor_id: number | null
+  actor_name: string
+  category: string
+  action: string
+  entity: string
+  entity_id: string | null
+  label: string | null
+  /** For a change, each field with its old and new value; for a create or delete, the record's fields. */
+  changes: Record<string, unknown> | null
+}
+
+export interface AuditOption {
+  value: string
+  label: string
+}
+
+export interface AuditMeta {
+  categories: AuditOption[]
+  actions: AuditOption[]
+  entities: Record<string, string[]>
+  actors: { id: number | null; name: string }[]
+}
+
+export interface AuditFilters {
+  category?: string
+  action?: string
+  entity?: string
+  actor_id?: number
+  system_only?: boolean
+  q?: string
+  date_from?: string
+  date_to?: string
+  page?: number
+  page_size?: number
+}

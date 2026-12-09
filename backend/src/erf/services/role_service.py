@@ -20,6 +20,7 @@ from erf.domain.permissions import (
     Permission,
 )
 from erf.schemas.roles import PermissionOut, RoleIn, RoleOut
+from erf.services import audit
 from erf.services.permission_service import forget
 
 
@@ -53,7 +54,17 @@ def ensure_roles(session: Session) -> None:
         session.add(KnownPermission(permission=permission.value))
     session.flush()
     current = [p.value for p in Permission]
-    session.execute(delete(RolePermission).where(RolePermission.permission.not_in(current)))
+    removed = session.execute(delete(RolePermission).where(RolePermission.permission.not_in(current)))
+    removed_count = int(getattr(removed, "rowcount", 0) or 0)
+    if removed_count:
+        audit.record(
+            session,
+            audit.Action.DELETE,
+            audit.Category.ACCESS,
+            "Role permission",
+            label="Permissions that no longer exist",
+            changes={"rows": removed_count},
+        )
     session.execute(delete(KnownPermission).where(KnownPermission.permission.not_in(current)))
     session.flush()
     users_without_base = session.scalars(
@@ -187,7 +198,17 @@ class RoleService:
             raise ValidationFailed(
                 f"{users} active user{'s have' if users != 1 else ' has'} this role. Remove it from them first."
             )
-        self.s.execute(delete(UserRole).where(UserRole.role == code))
+        removed = self.s.execute(delete(UserRole).where(UserRole.role == code))
+        removed_count = int(getattr(removed, "rowcount", 0) or 0)
+        if removed_count:
+            audit.record(
+                self.s,
+                audit.Action.DELETE,
+                audit.Category.ACCESS,
+                "User role",
+                label=f"{code} removed from inactive users",
+                changes={"rows": removed_count},
+            )
         self.s.delete(row)
         self.s.flush()
         forget(self.s)

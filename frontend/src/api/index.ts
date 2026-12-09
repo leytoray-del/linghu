@@ -30,6 +30,9 @@ import type {
   RequestSummary,
   TaskInboxItem,
   HistoryImportResult,
+  AuditEntry,
+  AuditFilters,
+  AuditMeta,
   UserImportResult,
 } from '@/types/api'
 
@@ -139,6 +142,9 @@ export interface RoleInput {
 }
 
 export const adminApi = {
+  audit: (filters: AuditFilters) =>
+    http.get<Page<AuditEntry>>('/admin/audit', { params: filters }).then((r) => r.data),
+  auditMeta: () => http.get<AuditMeta>('/admin/audit/meta').then((r) => r.data),
   roles: () => http.get<{ roles: RoleInfo[]; permissions: PermissionInfo[] }>('/admin/roles').then((r) => r.data),
   saveRole: (body: RoleInput, code?: string) =>
     (code ? http.put<RoleInfo>(`/admin/roles/${code}`, body) : http.post<RoleInfo>('/admin/roles', body)).then((r) => r.data),

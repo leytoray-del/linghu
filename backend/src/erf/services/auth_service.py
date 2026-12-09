@@ -17,6 +17,7 @@ from erf.core.security import (
 )
 from erf.db.models import User, UserSession
 from erf.repositories.users import SessionRepository, UserRepository
+from erf.services import audit
 from erf.services.context import ServiceContext
 
 log = logging.getLogger(__name__)
@@ -57,6 +58,7 @@ class AuthService:
                 log.warning("Account %s locked after repeated failed sign-ins", user.email)
             raise Unauthorized(INVALID_LOGIN)
 
+        audit.set_actor(self.ctx.session, user.id, user.display_name)
         user.failed_login_count = 0
         user.locked_until = None
         user.last_login_at = now
@@ -76,6 +78,15 @@ class AuthService:
                 ip_address=ip,
             )
         )
+        audit.record(
+            self.ctx.session,
+            audit.Action.SIGN_IN,
+            audit.Category.ACCESS,
+            "Sign-in",
+            entity_id=str(user.id),
+            label=user.display_name,
+            changes={"ip_address": ip} if ip else None,
+        )
         return IssuedSession(user, token, new_token(), int(ttl.total_seconds()))
 
     def resolve(self, token: str | None) -> User | None:
@@ -94,8 +105,20 @@ class AuthService:
         return row.user
 
     def logout(self, token: str | None) -> None:
-        if token:
-            self.sessions.delete(hash_token(token))
+        if not token:
+            return
+        row = self.sessions.get(hash_token(token))
+        if row is not None:
+            audit.set_actor(self.ctx.session, row.user_id, row.user.display_name)
+            audit.record(
+                self.ctx.session,
+                audit.Action.SIGN_OUT,
+                audit.Category.ACCESS,
+                "Sign-in",
+                entity_id=str(row.user_id),
+                label=row.user.display_name,
+            )
+        self.sessions.delete(hash_token(token))
 
     def change_password(self, user: User, current: str, new: str, *, keep_token: str | None) -> None:
         if not verify_password(user.password_hash, current):
