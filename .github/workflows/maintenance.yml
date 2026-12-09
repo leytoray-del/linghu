@@ -5,6 +5,7 @@ name: Maintenance
 #   TASK=clear-demo        Backs up the database, then removes the demo data and every user except the
 #                          people named in KEEP (SHA-256 fingerprints of an email address or full name).
 #   TASK=find-users        Reports whether accounts exist for the people named in KEEP. Changes nothing.
+#   TASK=history-status    Counts imported historical requests (HIST-...). Changes nothing; prints counts only.
 #   TASK=done              Nothing runs.
 on:
   push:
@@ -48,6 +49,18 @@ jobs:
           case "$TASK" in
             clear-demo-check)
               erf clear-demo "${ARGS[@]}"
+              ;;
+            history-status)
+              ( cd /opt/erf/current/backend && sudo runuser -u erf -- .venv/bin/python -I -c '
+          import sqlite3
+          db = sqlite3.connect("file:/var/lib/erf/erf.db?mode=ro", uri=True)
+          q = lambda sql: db.execute(sql).fetchall()
+          print("All requests:", q("SELECT count(*) FROM resource_requests")[0][0])
+          print("Imported (HIST-):", q("SELECT count(*), min(request_no), max(request_no) FROM resource_requests WHERE request_no LIKE \"HIST-%\"")[0])
+          print("Imported by status:", q("SELECT status, count(*) FROM resource_requests WHERE request_no LIKE \"HIST-%\" GROUP BY status"))
+          print("Import history entries:", q("SELECT count(*) FROM request_events WHERE action = \"IMPORT\"")[0][0])
+          print("Requests by status:", q("SELECT status, count(*) FROM resource_requests GROUP BY status"))
+          ' )
               ;;
             find-users)
               FP=()
