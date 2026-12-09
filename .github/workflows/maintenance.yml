@@ -6,6 +6,11 @@ name: Maintenance
 #                          people named in KEEP (SHA-256 fingerprints of an email address or full name).
 #   TASK=find-users        Reports whether accounts exist for the people named in KEEP. Changes nothing.
 #   TASK=history-status    Counts imported historical requests (HIST-...). Changes nothing; prints counts only.
+#   TASK=import-key        Creates a key pair on the server for sending a file privately, and prints the
+#                          public key. The private key never leaves the server.
+#   TASK=import-history    Decrypts deploy/import/history.xlsx.enc with that key, checks it, backs up the
+#                          database, imports the requests, then deletes the decrypted file and the key.
+#                          Prints counts and form IDs only.
 #   TASK=done              Nothing runs.
 on:
   push:
@@ -38,6 +43,9 @@ jobs:
         run: |
           printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
           SSH_OPTS="-i $HOME/.ssh/deploy_key -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20"
+          if [ "$TASK" = import-history ]; then
+            scp $SSH_OPTS deploy/import/history.xlsx.enc deploy/import/history.key.enc "$DEPLOY_USER@$HOST:/tmp/"
+          fi
           ssh $SSH_OPTS "$DEPLOY_USER@$HOST" bash -s -- "$TASK" $KEEP <<'REMOTE'
           set -euo pipefail
           TASK="$1"; shift
@@ -49,6 +57,32 @@ jobs:
           case "$TASK" in
             clear-demo-check)
               erf clear-demo "${ARGS[@]}"
+              ;;
+            import-key)
+              D=/var/lib/erf/import
+              sudo install -d -o erf -g erf -m 700 "$D"
+              if ! sudo test -f "$D/key.pem"; then
+                sudo runuser -u erf -- bash -c "umask 077; openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:4096 -out $D/key.pem 2>/dev/null"
+              fi
+              echo "PUBLIC KEY:"
+              sudo runuser -u erf -- openssl pkey -in "$D/key.pem" -pubout
+              ;;
+            import-history)
+              D=/var/lib/erf/import
+              sudo install -o erf -g erf -m 600 /tmp/history.xlsx.enc /tmp/history.key.enc "$D/"
+              rm -f /tmp/history.xlsx.enc /tmp/history.key.enc
+              cleanup() { sudo shred -u "$D/history.xlsx" "$D/aes.key" 2>/dev/null || true; }
+              trap cleanup EXIT
+              sudo runuser -u erf -- bash -c "umask 077; cd $D && \
+                openssl pkeyutl -decrypt -inkey key.pem -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in history.key.enc -out aes.key && \
+                openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass file:aes.key -in history.xlsx.enc -out history.xlsx"
+              echo "Checksum of the decrypted file: $(sudo sha256sum "$D/history.xlsx" | cut -c1-16)"
+              erf import-history "$D/history.xlsx"
+              erf backup --dest /var/lib/erf/backups-before-history-import --keep 10
+              erf import-history "$D/history.xlsx" --apply
+              cleanup
+              sudo shred -u "$D/key.pem" "$D/history.xlsx.enc" "$D/history.key.enc"
+              echo "The decrypted file and the key were deleted from the server."
               ;;
             history-status)
               ( cd /opt/erf/current/backend && sudo runuser -u erf -- .venv/bin/python -I -c '

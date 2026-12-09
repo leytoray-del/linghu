@@ -147,6 +147,41 @@ def cmd_find_users(args: argparse.Namespace) -> None:
         session.rollback()
 
 
+def cmd_import_history(args: argparse.Namespace) -> None:
+    """Import historical requests from the old form's Excel export. Prints counts and form IDs only, so that
+    the output can appear in a public log."""
+    from erf.api.container import Container
+    from erf.db.session import session_scope
+    from erf.services.context import ServiceContext
+    from erf.services.request_history_import import RequestHistoryImport
+
+    settings = get_settings()
+    c = Container.build(settings)
+    content = Path(args.file).read_bytes()
+    with session_scope(c.factory) as session:
+        ctx = ServiceContext(session=session, clock=c.clock, settings=settings)
+        out = RequestHistoryImport(ctx).run(content, apply=args.apply)
+        print(f"Rows in the file: {out.total}")
+        print(f"To import: {out.importable} ({out.man_days} man-days), of which corrected: {out.corrected}")
+        print(f"Already imported: {out.already_imported}")
+        print(f"Not imported: {out.skipped}")
+        for r in out.rows:
+            if r.problem == "Already imported.":
+                continue
+            if r.problem:
+                print(f"  form ID {r.form_id}: not imported: {r.problem.split('.')[0]}")
+            elif r.notes:
+                print(f"  form ID {r.form_id}: corrected ({len(r.notes)} change)")
+        if not args.apply:
+            session.rollback()
+            print("Check only: nothing was changed.")
+            return
+        print(
+            f"Imported {out.importable} requests. Imported requests in the system: "
+            f"{RequestHistoryImport(ctx).count_imported()}"
+        )
+
+
 def cmd_run_jobs(_: argparse.Namespace) -> None:
     from erf.api.container import Container
     from erf.infrastructure.mail.senders import build_sender
@@ -169,6 +204,11 @@ def main(argv: list[str] | None = None) -> None:
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("migrate", help="Apply database migrations.").set_defaults(func=cmd_migrate)
+
+    p = sub.add_parser("import-history", help="Import requests from the old form's Excel export.")
+    p.add_argument("file", help="The Excel file exported from Microsoft Forms.")
+    p.add_argument("--apply", action="store_true", help="Save the requests; without it, only check.")
+    p.set_defaults(func=cmd_import_history)
 
     p = sub.add_parser("find-users", help="Check that accounts exist, by email fingerprint. Changes nothing.")
     p.add_argument("--fp", action="append", default=[], help="A fingerprint prefix (repeatable).")
