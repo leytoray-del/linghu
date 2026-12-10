@@ -7,6 +7,8 @@ from sqlalchemy import func, select
 from erf.core.errors import Conflict, NotFound, ValidationFailed
 from erf.db.models import Location, Project, User
 from erf.schemas.org import LocationIn, LocationOut, ProjectIn, ProjectOut
+from erf.services import audit
+from erf.services import audit_records as rec
 from erf.services.context import ServiceContext
 from erf.services.presenters import user_ref
 
@@ -62,6 +64,7 @@ class OrgService:
                     details={"fields": {"pm_user_id": "Choose an active user."}},
                 )
         p = self.project(project_id) if project_id else Project()
+        before = rec.describe_project(self.s, p) if project_id else {}
         p.code = code
         p.name = data.name.strip()
         p.client_name = (data.client_name or "").strip() or None
@@ -72,6 +75,17 @@ class OrgService:
             self.s.add(p)
         self.s.flush()
         self.s.refresh(p)
+        audit.log_save(
+            self.s,
+            created=project_id is None,
+            category=audit.Category.ORGANISATION,
+            record_type="Project",
+            record=f"{p.code} {p.name}",
+            record_id=p.id,
+            before=before,
+            after=rec.describe_project(self.s, p),
+            link="/admin?section=projects",
+        )
         return p
 
     # ---- locations ----
@@ -96,10 +110,22 @@ class OrgService:
                 "Another location already has this name.", details={"fields": {"name": "Already used."}}
             )
         loc = self.location(location_id) if location_id else Location()
+        before = rec.describe_location(loc) if location_id else {}
         loc.name = name
         loc.kind = data.kind.value
         loc.is_active = data.is_active
         if location_id is None:
             self.s.add(loc)
         self.s.flush()
+        audit.log_save(
+            self.s,
+            created=location_id is None,
+            category=audit.Category.ORGANISATION,
+            record_type="Location",
+            record=loc.name,
+            record_id=loc.id,
+            before=before,
+            after=rec.describe_location(loc),
+            link="/admin?section=locations",
+        )
         return loc

@@ -62,6 +62,8 @@ from erf.modules.inventory.schemas import (
 )
 from erf.repositories.settings import SettingsRepository
 from erf.schemas.common import Page
+from erf.services import audit
+from erf.services import audit_records as rec
 from erf.services.context import ServiceContext
 from erf.services.org_service import OrgService, location_out, project_out
 from erf.services.presenters import user_ref
@@ -185,6 +187,7 @@ class InventoryService:
                 "Another category already uses this code.", details={"fields": {"code": "Already used."}}
             )
         c = self._category(category_id) if category_id else InvCategory(tracking="SERIAL")
+        before = rec.describe_category(c) if category_id else {}
         old = [FieldDef.model_validate(f) for f in (c.fields or [])]
         problems = check_field_defs(data.fields, old)
         if problems:
@@ -197,6 +200,17 @@ class InventoryService:
         if category_id is None:
             self.s.add(c)
         self.s.flush()
+        audit.log_save(
+            self.s,
+            created=category_id is None,
+            category=audit.Category.INVENTORY,
+            record_type="Kind of equipment",
+            record=c.name,
+            record_id=c.id,
+            before=before,
+            after=rec.describe_category(c),
+            link="/admin?section=inv-categories",
+        )
         return c
 
     def save_model(self, data: ModelIn, model_id: int | None = None) -> InvModel:
@@ -219,6 +233,7 @@ class InventoryService:
         m = self.s.get(InvModel, model_id) if model_id else InvModel()
         if m is None:
             raise NotFound("This model does not exist.")
+        before = rec.describe_model(self.s, m) if model_id else {}
         if model_id and m.category_id != data.category_id:
             used = self.s.scalar(
                 select(func.count()).select_from(InvItem).where(InvItem.model_id == model_id)
@@ -236,6 +251,17 @@ class InventoryService:
         if model_id is None:
             self.s.add(m)
         self.s.flush()
+        audit.log_save(
+            self.s,
+            created=model_id is None,
+            category=audit.Category.INVENTORY,
+            record_type="Model",
+            record=m.model_no,
+            record_id=m.id,
+            before=before,
+            after=rec.describe_model(self.s, m),
+            link="/admin?section=inv-models",
+        )
         return m
 
     def save_supplier(self, data: SupplierIn, supplier_id: int | None = None) -> InvSupplier:
@@ -248,11 +274,22 @@ class InventoryService:
         x = self.s.get(InvSupplier, supplier_id) if supplier_id else InvSupplier()
         if x is None:
             raise NotFound("This supplier does not exist.")
+        before = rec.describe_supplier(x) if supplier_id else {}
         x.name = name
         x.is_active = data.is_active
         if supplier_id is None:
             self.s.add(x)
         self.s.flush()
+        audit.log_save(
+            self.s,
+            created=supplier_id is None,
+            category=audit.Category.INVENTORY,
+            record_type="Supplier",
+            record=x.name,
+            record_id=x.id,
+            before=before,
+            after=rec.describe_supplier(x),
+        )
         return x
 
     # ---- items -----------------------------------------------------------------------------
@@ -516,6 +553,7 @@ class InventoryService:
         for key in sorted(set(old_attrs) | set(attrs)):
             note(labels.get(key, key), old_attrs.get(key), attrs.get(key))
         if changes:
+            before = rec.describe_item(self.s, i)
             i.warranty_start = data.warranty_start
             i.warranty_end = data.warranty_end
             i.remarks = (data.remarks or "").strip() or None
@@ -523,6 +561,17 @@ class InventoryService:
             self.s.flush()
             self._record(i, user, MovementKind.UPDATE, changes=changes)
             self.s.flush()
+            audit.log_edit(
+                self.s,
+                category=audit.Category.INVENTORY,
+                record_type="Device",
+                record=i.serial_no,
+                record_id=i.id,
+                before=before,
+                after=rec.describe_item(self.s, i),
+                summary=f"Edited device {i.serial_no}",
+                link=f"/inventory/items/{i.id}",
+            )
         return self.item_detail(i.id)
 
     def delete_item(self, user: User, item_id: int, data: ItemDeleteIn) -> ItemDetailOut:
@@ -544,6 +593,24 @@ class InventoryService:
         self.s.flush()
         self._record(i, user, MovementKind.DELETE, from_status=i.status, to_status=i.status, reason=reason)
         self.s.flush()
+        audit.log(
+            self.s,
+            category=audit.Category.INVENTORY,
+            action="Deleted",
+            record_type="Device",
+            record=i.serial_no,
+            record_id=i.id,
+            summary=f"Deleted device {i.serial_no}",
+            details=audit.facts(
+                {
+                    "Reason": reason,
+                    "Model": rec.model_name(self.s, i.model_id),
+                    "Project": rec.project_name(self.s, i.project_id),
+                    "Location": rec.location_name(self.s, i.location_id),
+                }
+            ),
+            link=f"/inventory/items/{i.id}",
+        )
         return self.item_detail(i.id)
 
     def restore_item(self, user: User, item_id: int, data: ItemRestoreIn) -> ItemDetailOut:
@@ -562,6 +629,17 @@ class InventoryService:
         self.s.flush()
         self._record(i, user, MovementKind.RESTORE, from_status=i.status, to_status=i.status, reason=reason)
         self.s.flush()
+        audit.log(
+            self.s,
+            category=audit.Category.INVENTORY,
+            action="Restored",
+            record_type="Device",
+            record=i.serial_no,
+            record_id=i.id,
+            summary=f"Restored deleted device {i.serial_no}",
+            details=audit.facts({"Reason": reason}),
+            link=f"/inventory/items/{i.id}",
+        )
         return self.item_detail(i.id)
 
     def return_item(self, user: User, item_id: int, data: ItemReturnIn) -> ItemDetailOut:
@@ -597,6 +675,23 @@ class InventoryService:
         )
         self.s.flush()
         self.s.refresh(i)
+        audit.log(
+            self.s,
+            category=audit.Category.INVENTORY,
+            action="Returned",
+            record_type="Device",
+            record=i.serial_no,
+            record_id=i.id,
+            summary=f"Returned device {i.serial_no} to {store.name}",
+            details=audit.facts(
+                {
+                    "From": rec.location_name(self.s, before),
+                    "To": store.name,
+                    "Reason": (data.reason or "").strip(),
+                }
+            ),
+            link=f"/inventory/items/{i.id}",
+        )
         return self.item_detail(i.id)
 
     # ---- deliveries ------------------------------------------------------------------------
@@ -668,6 +763,7 @@ class InventoryService:
         )
         self.s.add(delivery)
         self.s.flush()
+        item_ids: list[int] = []
         for x, (sn, model, attrs) in zip(data.items, cleaned, strict=True):
             item = InvItem(
                 serial_no=sn,
@@ -685,6 +781,7 @@ class InventoryService:
             )
             self.s.add(item)
             self.s.flush()
+            item_ids.append(item.id)
             self._record(
                 item,
                 user,
@@ -696,6 +793,40 @@ class InventoryService:
             )
         self.s.flush()
         self.s.refresh(delivery)
+        count = len(cleaned)
+        devices = {
+            f"Device {n}": f"{x.serial_no} — {rec.model_name(self.s, model.id)}"
+            + (
+                f", warranty {audit.text(x.warranty_start)} to {audit.text(x.warranty_end)}"
+                if x.warranty_end
+                else ""
+            )
+            for n, (x, (_, model, _)) in enumerate(zip(data.items, cleaned, strict=True), start=1)
+        }
+        audit.log(
+            self.s,
+            category=audit.Category.INVENTORY,
+            action="Registered",
+            record_type="Delivery",
+            record=delivery.delivery_no,
+            record_id=delivery.id,
+            summary=(
+                f"Registered {count} device{'s' if count != 1 else ''} for project "
+                f"{project.code} at {location.name}"
+            ),
+            details=audit.facts(
+                {
+                    "Project": rec.project_name(self.s, project.id),
+                    "Location": location.name,
+                    "Supplier": rec.supplier_name(self.s, data.supplier_id),
+                    "Delivery order": delivery.delivery_order_no,
+                    "Received on": delivery.received_on,
+                    "Remarks": delivery.remarks,
+                }
+            )
+            + audit.facts(devices),
+            link=f"/inventory/items/{item_ids[0]}" if len(item_ids) == 1 else None,
+        )
         return delivery_out(delivery)
 
     # ---- export ----------------------------------------------------------------------------

@@ -29,8 +29,8 @@ class AuditQuery:
         *,
         category: str | None = None,
         action: str | None = None,
-        entity: str | None = None,
-        entity_id: str | None = None,
+        record_type: str | None = None,
+        record_id: str | None = None,
         actor_id: int | None = None,
         system_only: bool = False,
         q: str | None = None,
@@ -41,17 +41,18 @@ class AuditQuery:
     ) -> Page[AuditEntryOut]:
         page = max(1, page)
         page_size = min(max(1, page_size), MAX_PAGE_SIZE)
-        conds: list[ColumnElement[bool]] = []
+        conds: list[ColumnElement[bool]] = [AuditLog.summary.is_not(None)]
         if category:
             conds.append(AuditLog.category == category)
         if action:
             conds.append(AuditLog.action == action)
-        if entity:
-            conds.append(AuditLog.entity == entity)
-        if entity_id:
-            conds.append(AuditLog.entity_id == entity_id)
+        if record_type:
+            conds.append(AuditLog.entity == record_type)
+        if record_id:
+            conds.append(AuditLog.entity_id == record_id)
         if system_only:
             conds.append(AuditLog.actor_id.is_(None))
+            conds.append(AuditLog.actor_name == audit.SYSTEM)
         elif actor_id is not None:
             conds.append(AuditLog.actor_id == actor_id)
         if date_from:
@@ -63,9 +64,9 @@ class AuditQuery:
             conds.append(
                 or_(
                     AuditLog.label.ilike(like),
-                    AuditLog.entity_id == q.strip(),
+                    AuditLog.summary.ilike(like),
                     AuditLog.actor_name.ilike(like),
-                    cast(AuditLog.changes, String).ilike(like),
+                    cast(AuditLog.details, String).ilike(like),
                 )
             )
         total = self.s.scalar(select(func.count()).select_from(AuditLog).where(*conds)) or 0
@@ -77,31 +78,49 @@ class AuditQuery:
             .limit(page_size)
         )
         return Page[AuditEntryOut](
-            items=[AuditEntryOut.model_validate(r) for r in rows],
+            items=[
+                AuditEntryOut(
+                    id=r.id,
+                    occurred_at=r.occurred_at,
+                    actor_id=r.actor_id,
+                    actor_name=r.actor_name,
+                    category=r.category,
+                    action=r.action,
+                    record_type=r.entity,
+                    record_id=r.entity_id,
+                    record=r.label,
+                    summary=r.summary or "",
+                    details=r.details or [],
+                    link=r.link,
+                )
+                for r in rows
+            ],
             total=total,
             page=page,
             page_size=page_size,
         )
 
     def meta(self) -> AuditMetaOut:
-        entities: dict[str, list[str]] = {}
-        for category, entity in audit.ENTITIES.values():
-            entities.setdefault(category.value, []).append(entity)
-        seen = self.s.execute(select(AuditLog.category, AuditLog.entity).distinct())
-        for category_value, entity_name in seen:
-            names = entities.setdefault(category_value, [])
-            if entity_name not in names:
-                names.append(entity_name)
+        used = self.s.execute(
+            select(AuditLog.category, AuditLog.entity).where(AuditLog.summary.is_not(None)).distinct()
+        )
+        record_types: dict[str, set[str]] = {}
+        for category_value, entity_name in used:
+            record_types.setdefault(category_value, set()).add(entity_name)
+        used_actions = set(
+            self.s.scalars(select(AuditLog.action).where(AuditLog.summary.is_not(None)).distinct())
+        )
+        actions = [a for a in audit.ACTIONS] + sorted(used_actions - set(audit.ACTIONS))
         actors = self.s.execute(
             select(AuditLog.actor_id, func.max(AuditLog.actor_name))
-            .where(AuditLog.actor_id.is_not(None))
+            .where(AuditLog.actor_id.is_not(None), AuditLog.summary.is_not(None))
             .group_by(AuditLog.actor_id)
             .order_by(func.max(AuditLog.actor_name))
         )
         return AuditMetaOut(
             categories=[AuditOption(value=c.value, label=label) for c, label in audit.CATEGORY_LABEL.items()],
-            actions=[AuditOption(value=a.value, label=label) for a, label in audit.ACTION_LABEL.items()],
-            entities={k: sorted(v) for k, v in entities.items()},
+            actions=[AuditOption(value=a, label=a) for a in actions],
+            record_types={k: sorted(v) for k, v in record_types.items()},
             actors=[AuditActorOption(id=None, name=audit.SYSTEM)]
             + [AuditActorOption(id=i, name=n) for i, n in actors],
         )

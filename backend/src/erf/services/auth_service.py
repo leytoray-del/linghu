@@ -44,16 +44,26 @@ class AuthService:
         user = self.users.get_by_email(email)
         if user is None or not user.is_active:
             verify_password(None, password)
+            typed = email.strip()[:120]
+            self._failed(
+                user,
+                "Sign-in with an unknown email address" if user is None else "Sign-in to an inactive account",
+                record=typed if user is None else user.display_name,
+                ip=ip,
+            )
             raise Unauthorized(INVALID_LOGIN)
         if user.locked_until and user.locked_until > now:
             minutes = max(1, int((user.locked_until - now).total_seconds() // 60) + 1)
+            self._failed(user, "Sign-in while the account is locked", record=user.display_name, ip=ip)
             raise Unauthorized(
                 f"This account is locked after too many failed attempts. Try again in {minutes} minutes."
             )
         if not verify_password(user.password_hash, password):
             user.failed_login_count += 1
+            self._failed(user, "Sign-in with a wrong password", record=user.display_name, ip=ip)
             if user.failed_login_count >= self.ctx.settings.login_max_failures:
-                user.locked_until = now + timedelta(minutes=self.ctx.settings.login_lockout_minutes)
+                lockout = self.ctx.settings.login_lockout_minutes
+                user.locked_until = now + timedelta(minutes=lockout)
                 user.failed_login_count = 0
                 log.warning("Account %s locked after repeated failed sign-ins", user.email)
             raise Unauthorized(INVALID_LOGIN)
@@ -78,16 +88,33 @@ class AuthService:
                 ip_address=ip,
             )
         )
-        audit.record(
+        audit.log(
             self.ctx.session,
-            audit.Action.SIGN_IN,
-            audit.Category.ACCESS,
-            "Sign-in",
-            entity_id=str(user.id),
-            label=user.display_name,
-            changes={"ip_address": ip} if ip else None,
+            category=audit.Category.ACCESS,
+            action="Signed in",
+            record_type="User",
+            record=user.display_name,
+            record_id=user.id,
+            summary="Signed in",
+            details=audit.facts({"From address": ip}),
         )
         return IssuedSession(user, token, new_token(), int(ttl.total_seconds()))
+
+    def _failed(self, user: User | None, summary: str, *, record: str, ip: str | None) -> None:
+        if user is not None:
+            audit.set_actor(self.ctx.session, user.id, user.display_name)
+        else:
+            audit.set_actor(self.ctx.session, None, "Unknown")
+        audit.log(
+            self.ctx.session,
+            category=audit.Category.ACCESS,
+            action="Failed sign-in",
+            record_type="User",
+            record=record,
+            record_id=None if user is None else user.id,
+            summary=summary,
+            details=audit.facts({"From address": ip}),
+        )
 
     def resolve(self, token: str | None) -> User | None:
         """Return the signed-in user for a session token and extend the session while it is in use."""
@@ -110,13 +137,14 @@ class AuthService:
         row = self.sessions.get(hash_token(token))
         if row is not None:
             audit.set_actor(self.ctx.session, row.user_id, row.user.display_name)
-            audit.record(
+            audit.log(
                 self.ctx.session,
-                audit.Action.SIGN_OUT,
-                audit.Category.ACCESS,
-                "Sign-in",
-                entity_id=str(row.user_id),
-                label=row.user.display_name,
+                category=audit.Category.ACCESS,
+                action="Signed out",
+                record_type="User",
+                record=row.user.display_name,
+                record_id=row.user_id,
+                summary="Signed out",
             )
         self.sessions.delete(hash_token(token))
 
@@ -135,4 +163,13 @@ class AuthService:
             )
         user.password_hash = hash_password(new)
         user.must_change_password = False
+        audit.log(
+            self.ctx.session,
+            category=audit.Category.ACCESS,
+            action="Changed password",
+            record_type="User",
+            record=user.display_name,
+            record_id=user.id,
+            summary="Changed their own password",
+        )
         self.sessions.delete_for_user(user.id, except_hash=hash_token(keep_token) if keep_token else None)

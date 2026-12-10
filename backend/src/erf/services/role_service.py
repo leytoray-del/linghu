@@ -21,6 +21,7 @@ from erf.domain.permissions import (
 )
 from erf.schemas.roles import PermissionOut, RoleIn, RoleOut
 from erf.services import audit
+from erf.services import audit_records as rec
 from erf.services.permission_service import forget
 
 
@@ -54,17 +55,7 @@ def ensure_roles(session: Session) -> None:
         session.add(KnownPermission(permission=permission.value))
     session.flush()
     current = [p.value for p in Permission]
-    removed = session.execute(delete(RolePermission).where(RolePermission.permission.not_in(current)))
-    removed_count = int(getattr(removed, "rowcount", 0) or 0)
-    if removed_count:
-        audit.record(
-            session,
-            audit.Action.DELETE,
-            audit.Category.ACCESS,
-            "Role permission",
-            label="Permissions that no longer exist",
-            changes={"rows": removed_count},
-        )
+    session.execute(delete(RolePermission).where(RolePermission.permission.not_in(current)))
     session.execute(delete(KnownPermission).where(KnownPermission.permission.not_in(current)))
     session.flush()
     users_without_base = session.scalars(
@@ -166,6 +157,23 @@ class RoleService:
         self.s.add(row)
         self.s.flush()
         forget(self.s)
+        audit.log(
+            self.s,
+            category=audit.Category.ACCESS,
+            action="Added",
+            record_type="Role",
+            record=row.name,
+            record_id=row.code,
+            summary=f"Added role {row.name}",
+            details=audit.facts(
+                {
+                    "Name": row.name,
+                    "Description": row.description,
+                    "Permissions": rec.permission_labels(permissions),
+                }
+            ),
+            link="/admin?section=roles",
+        )
         return self._out(row, {})
 
     def update(self, code: str, data: RoleIn) -> RoleOut:
@@ -175,6 +183,8 @@ class RoleService:
                 "The Administrator role always has every permission and cannot be changed."
             )
         permissions = self._check(data, code)
+        before = {"Name": row.name, "Description": row.description}
+        old_permissions = {g.permission for g in row.grants}
         if not row.is_system:
             row.name = data.name.strip()
         row.description = (data.description or "").strip() or None
@@ -187,6 +197,25 @@ class RoleService:
                 row.grants.append(RolePermission(permission=p))
         self.s.flush()
         forget(self.s)
+        details = audit.changes(before, {"Name": row.name, "Description": row.description})
+        details += audit.facts(
+            {
+                "Permissions added": rec.permission_labels(set(permissions) - old_permissions),
+                "Permissions removed": rec.permission_labels(old_permissions - set(permissions)),
+            }
+        )
+        if details:
+            audit.log(
+                self.s,
+                category=audit.Category.ACCESS,
+                action="Edited",
+                record_type="Role",
+                record=row.name,
+                record_id=row.code,
+                summary=f"Edited role {row.name}",
+                details=details,
+                link="/admin?section=roles",
+            )
         return self._out(row, self._counts())
 
     def delete(self, code: str) -> None:
@@ -198,17 +227,18 @@ class RoleService:
             raise ValidationFailed(
                 f"{users} active user{'s have' if users != 1 else ' has'} this role. Remove it from them first."
             )
-        removed = self.s.execute(delete(UserRole).where(UserRole.role == code))
-        removed_count = int(getattr(removed, "rowcount", 0) or 0)
-        if removed_count:
-            audit.record(
-                self.s,
-                audit.Action.DELETE,
-                audit.Category.ACCESS,
-                "User role",
-                label=f"{code} removed from inactive users",
-                changes={"rows": removed_count},
-            )
+        audit.log(
+            self.s,
+            category=audit.Category.ACCESS,
+            action="Deleted",
+            record_type="Role",
+            record=row.name,
+            record_id=row.code,
+            summary=f"Deleted role {row.name}",
+            details=audit.facts({"Permissions": rec.permission_labels(g.permission for g in row.grants)}),
+            link="/admin?section=roles",
+        )
+        self.s.execute(delete(UserRole).where(UserRole.role == code))
         self.s.delete(row)
         self.s.flush()
         forget(self.s)

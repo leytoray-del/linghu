@@ -104,8 +104,8 @@ def audit_log(
     ctx: Ctx,
     category: str | None = None,
     action: str | None = None,
-    entity: str | None = None,
-    entity_id: str | None = None,
+    record_type: str | None = None,
+    record_id: str | None = None,
     actor_id: int | None = None,
     system_only: bool = False,
     q: str | None = None,
@@ -114,12 +114,12 @@ def audit_log(
     page: int = 1,
     page_size: int = 50,
 ) -> Page[AuditEntryOut]:
-    """Every record that was created, changed or deleted, newest first."""
+    """Who did what, to which record and when, newest first."""
     return AuditQuery(ctx).search(
         category=category,
         action=action,
-        entity=entity,
-        entity_id=entity_id,
+        record_type=record_type,
+        record_id=record_id,
         actor_id=actor_id,
         system_only=system_only,
         q=q,

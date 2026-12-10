@@ -21,7 +21,8 @@ from erf.schemas.requests import (
     RequestSummary,
     TaskInboxItem,
 )
-from erf.services import presenters
+from erf.services import audit, presenters
+from erf.services import audit_records as rec
 from erf.services.access import AccessPolicy, ListScope
 from erf.services.context import ServiceContext
 from erf.services.permission_service import can
@@ -114,7 +115,20 @@ class RequestService:
             RequestPreferredEngineer(user_id=i) for i in dict.fromkeys(data.preferred_engineer_ids)
         ]
 
-    def create_draft(self, user: User, data: RequestIn) -> ResourceRequest:
+    def _audit(self, r: ResourceRequest, action: str, summary: str, details: list[dict[str, str]]) -> None:
+        audit.log(
+            self.s,
+            category=audit.Category.REQUESTS,
+            action=action,
+            record_type="Request",
+            record=rec.request_ref(r),
+            record_id=r.id,
+            summary=summary,
+            details=details,
+            link=f"/requests/{r.id}",
+        )
+
+    def create_draft(self, user: User, data: RequestIn, *, log: bool = True) -> ResourceRequest:
         request = ResourceRequest(
             requester_id=user.id, requester=user, status=RequestStatus.DRAFT.value, round=0
         )
@@ -126,6 +140,13 @@ class RequestService:
             )
         )
         self.s.flush()
+        if log:
+            self._audit(
+                request,
+                "Added",
+                f"Saved a draft request for {request.project_name or 'a project'}",
+                audit.facts(rec.describe_request(self.s, request)),
+            )
         return request
 
     def update(self, user: User, request_id: int, data: RequestIn, version: int) -> ResourceRequest:
@@ -135,18 +156,28 @@ class RequestService:
         if request.status_enum not in EDITABLE_STATUSES:
             raise Forbidden("This request can no longer be edited.")
         self.workflow.check_version(request, version)
+        before = rec.describe_request(self.s, request)
         self._apply_fields(request, data)
         self.s.flush()
+        diff = audit.changes(before, rec.describe_request(self.s, request))
+        if diff:
+            self._audit(request, "Edited", f"Edited request {rec.request_ref(request)}", diff)
         return request
 
     def delete_draft(self, user: User, request_id: int) -> None:
         request = self.load_visible(user, request_id)
         if request.requester_id != user.id or request.status_enum != RequestStatus.DRAFT:
             raise Forbidden("Only your own drafts can be deleted.")
+        self._audit(
+            request,
+            "Deleted",
+            f"Deleted a draft request for {request.project_name or 'a project'}",
+            audit.facts(rec.describe_request(self.s, request)),
+        )
         self.repo.delete(request)
 
     def create_and_submit(self, user: User, data: RequestIn) -> ResourceRequest:
-        request = self.create_draft(user, data)
+        request = self.create_draft(user, data, log=False)
         return self.workflow.submit(user, request, request.version)
 
     # ------------------------------------------------------------------ queries

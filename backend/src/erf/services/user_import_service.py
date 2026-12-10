@@ -27,6 +27,7 @@ from erf.db.models import Team, User
 from erf.domain.enums import Role
 from erf.repositories.users import TeamRepository, UserRepository
 from erf.schemas.admin import UserImportOut, UserImportRow
+from erf.services import audit
 from erf.services.context import ServiceContext
 from erf.services.role_service import RoleService
 
@@ -291,9 +292,29 @@ class UserImportService:
                     user.team_id = team.id
                 if added:
                     user.set_roles(set(user.roles) | added)
+        count = {k: sum(1 for r in out if r.outcome == k) for k in ("create", "update", "unchanged", "error")}
         if apply:
             self.s.flush()
-        count = {k: sum(1 for r in out if r.outcome == k) for k in ("create", "update", "unchanged", "error")}
+            if count["create"] or count["update"]:
+                audit.log(
+                    self.s,
+                    category=audit.Category.ACCESS,
+                    action="Imported",
+                    record_type="Users",
+                    record="Excel file",
+                    summary=f"Imported users from Excel: {count['create']} added, {count['update']} updated",
+                    details=audit.facts(
+                        {
+                            f"{'Added' if r.outcome == 'create' else 'Updated'}: {r.name or ''} ({r.email})": "; ".join(
+                                c for c in r.changes if not c.startswith("Note:") and c != "New account"
+                            )
+                            or "New account"
+                            for r in out
+                            if r.outcome in ("create", "update")
+                        }
+                    ),
+                    link="/admin?section=users",
+                )
         return UserImportOut(
             applied=apply,
             created=count["create"],

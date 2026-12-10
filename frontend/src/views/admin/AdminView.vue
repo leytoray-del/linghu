@@ -72,7 +72,7 @@ const ALL_GROUPS: Group[] = [
       {
         key: 'audit',
         label: 'Audit log',
-        hint: 'Every record that was added, changed or deleted, who did it and when.',
+        hint: 'Who did what, to which record, and when. Open an entry to see what was added or changed.',
         component: AuditTab,
         adminOnly: true,
       },

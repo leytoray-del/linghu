@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
 
 from erf.schemas.common import Schema
 
@@ -13,10 +12,13 @@ class AuditEntryOut(Schema):
     actor_name: str
     category: str
     action: str
-    entity: str
-    entity_id: str | None
-    label: str | None
-    changes: dict[str, Any] | None
+    record_type: str
+    record_id: str | None
+    record: str | None
+    summary: str
+    details: list[dict[str, str]]
+    """Key facts ({field, value}) or changes ({field, before, after})."""
+    link: str | None
 
 
 class AuditOption(Schema):
@@ -32,5 +34,5 @@ class AuditActorOption(Schema):
 class AuditMetaOut(Schema):
     categories: list[AuditOption]
     actions: list[AuditOption]
-    entities: dict[str, list[str]]
+    record_types: dict[str, list[str]]
     actors: list[AuditActorOption]

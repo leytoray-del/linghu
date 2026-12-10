@@ -17,6 +17,7 @@ class AuditLog(Base):
         Index("ix_audit_logs_category_occurred_at", "category", "occurred_at"),
         Index("ix_audit_logs_entity", "entity", "entity_id"),
         Index("ix_audit_logs_actor_id", "actor_id"),
+        Index("ix_audit_logs_action", "action"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -30,3 +31,10 @@ class AuditLog(Base):
     entity_id: Mapped[str | None] = mapped_column(String(64))
     label: Mapped[str | None] = mapped_column(String(200))
     changes: Mapped[dict[str, object] | None] = mapped_column(JSON)
+    """Only on entries from before the audit log described actions; kept, not shown by default."""
+    summary: Mapped[str | None] = mapped_column(String(300))
+    """What happened, in one sentence. Empty only on the early, row-by-row entries."""
+    details: Mapped[list[dict[str, str]] | None] = mapped_column(JSON)
+    """Key facts ({field, value}) or changes ({field, before, after})."""
+    link: Mapped[str | None] = mapped_column(String(200))
+    """Where the record opens in the application."""

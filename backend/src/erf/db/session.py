@@ -34,11 +34,7 @@ def build_engine(database_url: str, echo: bool = False) -> Engine:
 
 
 def build_session_factory(engine: Engine) -> sessionmaker[Session]:
-    from erf.services import audit
-
-    factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
-    audit.install(factory)
-    return factory
+    return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 
 @contextmanager

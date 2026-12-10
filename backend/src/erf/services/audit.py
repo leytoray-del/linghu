@@ -1,37 +1,34 @@
-"""Automatic audit trail of every record that is created, changed or deleted.
+"""The audit log: one entry for every action a person takes that adds, changes or removes data.
 
-A listener runs after every flush of a database session. It looks at the records the flush added, changed and
-deleted, and writes one audit row for each, in the same transaction: if the change is rolled back, so is its
-audit row. Who made the change is read from the session; requests set it when the user is identified, and
-anything else (scheduled jobs, the command line, the first setup) is recorded as "System".
+Each use case writes its own entry, in the same transaction as the change, so an entry exists exactly when the
+change was saved. An entry says who did what, to which record, and when, in plain words:
 
-Writes that bypass the ORM (bulk ``delete()`` statements) are not seen by the listener, so the few places that
-use them record their own audit row with :func:`record`.
+* a creation lists the key facts of what was created, with names rather than internal numbers;
+* an edit lists only the fields the person changed, with their values before and after;
+* a removal, rejection or cancellation carries the reason given.
+
+Who acted is read from the session: requests set it once the user is identified, and anything else (scheduled
+jobs, the command line, first setup) is recorded as "System". Passwords and similar secrets are never written.
 """
 
 from __future__ import annotations
 
 import enum
+from collections.abc import Iterable, Mapping
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import event, insert, inspect
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy import insert
+from sqlalchemy.orm import Session
 
 from erf.db.base import utcnow
 from erf.db.models.audit import AuditLog
 
 ACTOR_KEY = "audit_actor"
 SYSTEM = "System"
-
-
-class Action(enum.StrEnum):
-    CREATE = "CREATE"
-    UPDATE = "UPDATE"
-    DELETE = "DELETE"
-    SIGN_IN = "SIGN_IN"
-    SIGN_OUT = "SIGN_OUT"
+EMPTY = "(empty)"
+MAX_TEXT = 300
 
 
 class Category(enum.StrEnum):
@@ -40,7 +37,6 @@ class Category(enum.StrEnum):
     SETTINGS = "SETTINGS"
     REQUESTS = "REQUESTS"
     INVENTORY = "INVENTORY"
-    OTHER = "OTHER"
 
 
 CATEGORY_LABEL: dict[Category, str] = {
@@ -49,230 +45,180 @@ CATEGORY_LABEL: dict[Category, str] = {
     Category.SETTINGS: "Settings",
     Category.REQUESTS: "Resource requests",
     Category.INVENTORY: "Inventory",
-    Category.OTHER: "Other",
 }
 
-ACTION_LABEL: dict[Action, str] = {
-    Action.CREATE: "Created",
-    Action.UPDATE: "Changed",
-    Action.DELETE: "Deleted",
-    Action.SIGN_IN: "Signed in",
-    Action.SIGN_OUT: "Signed out",
-}
-
-# Table -> (category, readable name of one record).
-ENTITIES: dict[str, tuple[Category, str]] = {
-    "users": (Category.ACCESS, "User"),
-    "user_roles": (Category.ACCESS, "User role"),
-    "user_sessions": (Category.ACCESS, "Sign-in"),
-    "roles": (Category.ACCESS, "Role"),
-    "role_permissions": (Category.ACCESS, "Role permission"),
-    "teams": (Category.ORGANISATION, "Team"),
-    "team_approvers": (Category.ORGANISATION, "Team approver"),
-    "projects": (Category.ORGANISATION, "Project"),
-    "locations": (Category.ORGANISATION, "Location"),
-    "support_types": (Category.ORGANISATION, "Support type"),
-    "system_settings": (Category.SETTINGS, "Setting"),
-    "holidays": (Category.SETTINGS, "Public holiday"),
-    "resource_requests": (Category.REQUESTS, "Resource request"),
-    "request_preferred_engineers": (Category.REQUESTS, "Preferred engineer"),
-    "request_changes": (Category.REQUESTS, "Change of dates"),
-    "request_events": (Category.REQUESTS, "Request history entry"),
-    "approval_tasks": (Category.REQUESTS, "Approval task"),
-    "resource_allocations": (Category.REQUESTS, "Engineer assignment"),
-    "inv_categories": (Category.INVENTORY, "Kind of equipment"),
-    "inv_models": (Category.INVENTORY, "Model"),
-    "inv_suppliers": (Category.INVENTORY, "Supplier"),
-    "inv_deliveries": (Category.INVENTORY, "Delivery"),
-    "inv_items": (Category.INVENTORY, "Item"),
-    "inv_movements": (Category.INVENTORY, "Item history entry"),
-    "inv_withdrawals": (Category.INVENTORY, "Withdrawal"),
-    "inv_withdrawal_items": (Category.INVENTORY, "Withdrawal item"),
-    "inv_withdrawal_tasks": (Category.INVENTORY, "Withdrawal approval task"),
-    "inv_withdrawal_events": (Category.INVENTORY, "Withdrawal history entry"),
-}
-
-# Housekeeping tables whose rows are not business data: the log itself, queued emails, number counters,
-# the list of known permissions, and sign-in sessions (sign-in and sign-out are recorded explicitly).
-SKIPPED_TABLES = frozenset(
-    {"audit_logs", "notification_outbox", "sequences", "known_permissions", "user_sessions"}
-)
-# Columns that change as a side effect of other changes and say nothing on their own.
-IGNORED_COLUMNS = frozenset({"created_at", "updated_at", "version", "last_login_at", "failed_login_count"})
-SECRET_MARKERS = ("password", "token", "secret", "hash")
-REDACTED = "(hidden)"
-MAX_TEXT = 500
-LABEL_FIELDS = (
-    "request_no",
-    "serial_no",
-    "delivery_no",
-    "display_name",
-    "name",
-    "code",
-    "key",
-    "email",
-    "holiday_date",
+# The actions offered as a filter. Entries store the action word itself, as shown on screen.
+ACTIONS = (
+    "Added",
+    "Edited",
+    "Deleted",
+    "Restored",
+    "Registered",
+    "Returned",
+    "Imported",
+    "Submitted",
+    "Approved",
+    "Rejected",
+    "Sent back",
+    "Withdrew",
+    "Cancelled",
+    "Closed",
+    "Requested change",
+    "Activated",
+    "Deactivated",
+    "Reset password",
+    "Changed password",
+    "Signed in",
+    "Signed out",
+    "Failed sign-in",
 )
 
 
 def set_actor(session: Session, user_id: int | None, name: str) -> None:
-    """Record who is making the changes in this session from now on."""
+    """Record who is acting in this session from now on."""
     session.info[ACTOR_KEY] = (user_id, name)
 
 
-def _actor(session: Session) -> tuple[int | None, str]:
-    actor: tuple[int | None, str] = session.info.get(ACTOR_KEY, (None, SYSTEM))
-    return actor
+def actor(session: Session) -> tuple[int | None, str]:
+    found: tuple[int | None, str] = session.info.get(ACTOR_KEY, (None, SYSTEM))
+    return found
 
 
-def _plain(value: Any, column: str) -> Any:
-    if value is None:
-        return None
-    if any(m in column for m in SECRET_MARKERS):
-        return REDACTED
+def text(value: Any) -> str:
+    """A value as a person would read it."""
+    if value is None or value == "" or value == [] or value == {}:
+        return EMPTY
+    if isinstance(value, bool):
+        return "Yes" if value else "No"
+    if isinstance(value, datetime):
+        return value.strftime("%-d %b %Y, %H:%M")
+    if isinstance(value, date):
+        return value.strftime("%-d %b %Y")
     if isinstance(value, enum.Enum):
-        return value.value
-    if isinstance(value, datetime | date):
-        return value.isoformat()
+        return str(value.value).replace("_", " ").capitalize()
     if isinstance(value, Decimal):
-        return str(value)
-    if isinstance(value, bytes):
-        return "(binary)"
-    if isinstance(value, str) and len(value) > MAX_TEXT:
-        return value[:MAX_TEXT] + "…"
-    if isinstance(value, bool | int | float | str):
-        return value
-    if isinstance(value, dict | list):
-        text = str(value)
-        return value if len(text) <= MAX_TEXT else text[:MAX_TEXT] + "…"
-    return str(value)[:MAX_TEXT]
+        return format(value.normalize(), "f")
+    if isinstance(value, Mapping):
+        return "; ".join(f"{k}: {text(v)}" for k, v in value.items()) or EMPTY
+    if isinstance(value, Iterable) and not isinstance(value, str | bytes):
+        items = [text(v) for v in value]
+        return ", ".join(items) if items else EMPTY
+    out = str(value).strip()
+    return out if len(out) <= MAX_TEXT else out[:MAX_TEXT] + "…"
 
 
-def _label(obj: Any) -> str | None:
-    table = obj.__table__.name
-    if table == "user_roles":
-        user = getattr(obj, "user", None)
-        return f"{getattr(user, 'display_name', f'user {obj.user_id}')} · {obj.role}"
-    if table == "role_permissions":
-        return f"{obj.role_code} · {obj.permission}"
-    if table == "team_approvers":
-        return f"team {obj.team_id} · user {obj.user_id}"
-    for field in LABEL_FIELDS:
-        value = getattr(obj, field, None)
-        if value:
-            return str(_plain(value, field))[:200]
-    return None
+def facts(values: Mapping[str, Any]) -> list[dict[str, str]]:
+    """The key facts of something created or removed. Empty values are left out."""
+    return [{"field": k, "value": text(v)} for k, v in values.items() if text(v) != EMPTY]
 
 
-def _entity_id(obj: Any) -> str | None:
-    state = inspect(obj)
-    identity = state.mapper.primary_key_from_instance(obj)
-    if not identity or all(v is None for v in identity):
-        return None
-    return "/".join(str(v) for v in identity)[:64]
-
-
-def _snapshot(obj: Any) -> dict[str, Any]:
-    state = inspect(obj)
-    out: dict[str, Any] = {}
-    for attr in state.mapper.column_attrs:
-        key = attr.key
-        if key in IGNORED_COLUMNS:
-            continue
-        value = state.dict.get(key)
-        if value is not None:
-            out[key] = _plain(value, key)
+def changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> list[dict[str, str]]:
+    """The fields that differ between two descriptions of the same record, in the order of ``after``."""
+    out: list[dict[str, str]] = []
+    for key in dict.fromkeys([*after.keys(), *before.keys()]):
+        old, new = text(before.get(key)), text(after.get(key))
+        if old != new:
+            out.append({"field": key, "before": old, "after": new})
     return out
 
 
-def _diff(obj: Any) -> dict[str, list[Any]]:
-    state = inspect(obj)
-    out: dict[str, list[Any]] = {}
-    for attr in state.mapper.column_attrs:
-        key = attr.key
-        if key in IGNORED_COLUMNS:
-            continue
-        history = state.attrs[key].history
-        if not history.has_changes():
-            continue
-        old = history.deleted[0] if history.deleted else None
-        new = history.added[0] if history.added else None
-        if old == new:
-            continue
-        out[key] = [_plain(old, key), _plain(new, key)]
-    return out
-
-
-def _row(session: Session, action: Action, obj: Any, changes: dict[str, Any] | None) -> dict[str, Any]:
-    table = obj.__table__.name
-    category, entity = ENTITIES.get(table, (Category.OTHER, table))
-    actor_id, actor_name = _actor(session)
-    return {
-        "occurred_at": utcnow(),
-        "actor_id": actor_id,
-        "actor_name": actor_name[:120],
-        "category": category.value,
-        "action": action.value,
-        "entity": entity,
-        "entity_id": _entity_id(obj),
-        "label": _label(obj),
-        "changes": changes or None,
-    }
-
-
-def _tracked(obj: Any) -> bool:
-    table = getattr(obj, "__table__", None)
-    return table is not None and table.name not in SKIPPED_TABLES
-
-
-def _after_flush(session: Session, _context: Any) -> None:
-    rows: list[dict[str, Any]] = []
-    for obj in session.new:
-        if _tracked(obj):
-            rows.append(_row(session, Action.CREATE, obj, _snapshot(obj)))
-    for obj in session.dirty:
-        if _tracked(obj) and session.is_modified(obj, include_collections=False):
-            changes = _diff(obj)
-            if changes:
-                rows.append(_row(session, Action.UPDATE, obj, changes))
-    for obj in session.deleted:
-        if _tracked(obj):
-            rows.append(_row(session, Action.DELETE, obj, _snapshot(obj)))
-    if rows:
-        session.connection().execute(insert(AuditLog), rows)
-
-
-def record(
+def log(
     session: Session,
-    action: Action,
-    category: Category,
-    entity: str,
     *,
-    entity_id: str | None = None,
-    label: str | None = None,
-    changes: dict[str, Any] | None = None,
+    category: Category,
+    action: str,
+    record_type: str,
+    record: str | None,
+    summary: str,
+    record_id: int | str | None = None,
+    details: list[dict[str, str]] | None = None,
+    link: str | None = None,
 ) -> None:
-    """Write an audit row by hand, for changes the automatic listener cannot see."""
-    actor_id, actor_name = _actor(session)
-    session.connection().execute(
-        insert(AuditLog),
-        [
-            {
-                "occurred_at": utcnow(),
-                "actor_id": actor_id,
-                "actor_name": actor_name[:120],
-                "category": category.value,
-                "action": action.value,
-                "entity": entity,
-                "entity_id": entity_id,
-                "label": label,
-                "changes": changes,
-            }
-        ],
+    """Write one audit entry for an action."""
+    actor_id, actor_name = actor(session)
+    session.execute(
+        insert(AuditLog).values(
+            occurred_at=utcnow(),
+            actor_id=actor_id,
+            actor_name=actor_name[:120],
+            category=category.value,
+            action=action,
+            entity=record_type,
+            entity_id=None if record_id is None else str(record_id)[:64],
+            label=None if record is None else record[:200],
+            summary=summary[:300],
+            details=details or None,
+            link=link,
+        )
     )
 
 
-def install(factory: sessionmaker[Session]) -> None:
-    """Turn on automatic auditing for every session the factory makes."""
-    if not event.contains(factory, "after_flush", _after_flush):
-        event.listen(factory, "after_flush", _after_flush)
+def log_edit(
+    session: Session,
+    *,
+    category: Category,
+    record_type: str,
+    record: str | None,
+    before: Mapping[str, Any],
+    after: Mapping[str, Any],
+    summary: str | None = None,
+    action: str = "Edited",
+    record_id: int | str | None = None,
+    link: str | None = None,
+) -> bool:
+    """Write an edit entry listing what changed. Nothing is written when nothing changed."""
+    diff = changes(before, after)
+    if not diff:
+        return False
+    log(
+        session,
+        category=category,
+        action=action,
+        record_type=record_type,
+        record=record,
+        summary=summary or f"Edited {record_type.lower()} {record or ''}".strip(),
+        record_id=record_id,
+        details=diff,
+        link=link,
+    )
+    return True
+
+
+def log_save(
+    session: Session,
+    *,
+    created: bool,
+    category: Category,
+    record_type: str,
+    record: str | None,
+    before: Mapping[str, Any],
+    after: Mapping[str, Any],
+    record_id: int | str | None = None,
+    link: str | None = None,
+) -> None:
+    """Log a save from an add-or-edit form: the key facts when it was added, the changes when edited."""
+    noun = record_type.lower()
+    if created:
+        log(
+            session,
+            category=category,
+            action="Added",
+            record_type=record_type,
+            record=record,
+            summary=f"Added {noun} {record or ''}".strip(),
+            record_id=record_id,
+            details=facts(after),
+            link=link,
+        )
+    else:
+        log_edit(
+            session,
+            category=category,
+            record_type=record_type,
+            record=record,
+            before=before,
+            after=after,
+            summary=f"Edited {noun} {record or ''}".strip(),
+            record_id=record_id,
+            link=link,
+        )

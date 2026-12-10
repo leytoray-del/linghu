@@ -476,6 +476,15 @@ export interface HistoryImportResult {
   rows: HistoryImportRow[]
 }
 
+export interface AuditDetail {
+  field: string
+  /** Set for key facts of something added or removed. */
+  value?: string
+  /** Set, with after, for a field that was edited. */
+  before?: string
+  after?: string
+}
+
 export interface AuditEntry {
   id: number
   occurred_at: string
@@ -483,11 +492,13 @@ export interface AuditEntry {
   actor_name: string
   category: string
   action: string
-  entity: string
-  entity_id: string | null
-  label: string | null
-  /** For a change, each field with its old and new value; for a create or delete, the record's fields. */
-  changes: Record<string, unknown> | null
+  record_type: string
+  record_id: string | null
+  record: string | null
+  summary: string
+  details: AuditDetail[]
+  /** Where the record opens in the application. */
+  link: string | null
 }
 
 export interface AuditOption {
@@ -498,14 +509,14 @@ export interface AuditOption {
 export interface AuditMeta {
   categories: AuditOption[]
   actions: AuditOption[]
-  entities: Record<string, string[]>
+  record_types: Record<string, string[]>
   actors: { id: number | null; name: string }[]
 }
 
 export interface AuditFilters {
   category?: string
   action?: string
-  entity?: string
+  record_type?: string
   actor_id?: number
   system_only?: boolean
   q?: string

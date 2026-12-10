@@ -34,6 +34,7 @@ from erf.core.errors import ValidationFailed
 from erf.db.models import RequestEvent, ResourceRequest, SupportType, User
 from erf.domain.enums import Priority, RequestStatus, RequestType, UrgencyReason
 from erf.schemas.admin import HistoryImportOut, HistoryImportRow
+from erf.services import audit
 from erf.services.context import ServiceContext
 
 MAX_ROWS = 5000
@@ -195,6 +196,22 @@ class RequestHistoryImport:
                     )
                 )
             self.s.flush()
+            if prepared:
+                audit.log(
+                    self.s,
+                    category=audit.Category.REQUESTS,
+                    action="Imported",
+                    record_type="Requests",
+                    record="Old form export",
+                    summary=f"Imported {len(prepared)} requests from the old form's Excel export",
+                    details=audit.facts(
+                        {
+                            "Requests": [req.request_no for _, req in prepared],
+                            "Corrected while importing": sum(1 for r, _ in prepared if r.notes),
+                        }
+                    ),
+                    link="/requests",
+                )
 
         to_import = [r for r, _ in prepared]
         return HistoryImportOut(

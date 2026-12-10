@@ -41,6 +41,8 @@ from erf.infrastructure.calendar_ics import assignment_invite
 from erf.infrastructure.mail.senders import Attachment, is_placeholder
 from erf.repositories.settings import SupportTypeRepository
 from erf.repositories.users import TeamRepository, UserRepository
+from erf.services import audit
+from erf.services import audit_records as rec
 from erf.services.access import AccessPolicy
 from erf.services.action_links import links_for
 from erf.services.context import ServiceContext
@@ -112,6 +114,87 @@ class WorkflowService:
             )
         )
         self.s.flush()
+        self._audit(request, actor, action, comment, payload or {})
+
+    def _engineers(self, request: ResourceRequest) -> list[str]:
+        return [
+            f"{rec.user_name(self.s, a.engineer_id)} ({a.allocation_pct}%)"
+            for a in self._active_allocations(request)
+        ]
+
+    def _audit(
+        self,
+        request: ResourceRequest,
+        actor: User | None,
+        action: str,
+        comment: str | None,
+        payload: dict[str, Any],
+    ) -> None:
+        """One audit entry per step of a request, in the words a person would use."""
+        no = rec.request_ref(request)
+        change = payload.get("change")
+        engineers = payload.get("engineers")
+        what: dict[str, tuple[str, str, dict[str, Any]]] = {
+            "SUBMIT": (
+                "Submitted",
+                f"Submitted request {no} for {request.headcount or 'some'} engineer"
+                f"{'s' if (request.headcount or 0) != 1 else ''} on {request.project_name or 'a project'}",
+                {**rec.describe_request(self.s, request), "Urgent": request.is_urgent},
+            ),
+            "RESUBMIT": (
+                "Submitted",
+                f"Submitted request {no} again after changes",
+                {**rec.describe_request(self.s, request), "Urgent": request.is_urgent},
+            ),
+            "TL_APPROVE": (
+                "Approved",
+                "Approved as team leader and sent for final approval",
+                {"Engineers": engineers, "Comment": comment},
+            ),
+            "DIRECTOR_APPROVE": (
+                "Approved",
+                "Gave final approval",
+                {"Engineers": self._engineers(request), "Comment": comment},
+            ),
+            "RETURN": ("Sent back", "Sent the request back to the requester", {"Comment": comment}),
+            "REJECT": ("Rejected", "Rejected the request", {"Reason": comment}),
+            "WITHDRAW": ("Withdrew", "Withdrew the request", {"Comment": comment}),
+            "CANCEL": ("Cancelled", "Cancelled the approved request", {"Reason": comment}),
+            "CLOSE": (
+                "Closed",
+                "Closed the request" if actor else "Closed automatically after the planned end date",
+                {},
+            ),
+            "CHANGE_REQUEST": (
+                "Requested change",
+                f"Asked to change the request: {change}",
+                {"Change": change, "Reason": comment},
+            ),
+            "CHANGE_APPROVE": (
+                "Approved",
+                f"Approved the change: {change}",
+                {"Engineers": engineers, "Comment": comment},
+            ),
+            "CHANGE_REJECT": ("Rejected", f"Rejected the change: {change}", {"Reason": comment}),
+            "CHANGE_WITHDRAW": ("Withdrew", f"Withdrew the requested change: {change}", {"Comment": comment}),
+        }
+        if action not in what:
+            # Reassigned reviews follow a change of team approvers, which is logged on its own.
+            return
+        verb, summary, details = what[action]
+        if payload.get("via"):
+            details["Done through"] = "Link in an email"
+        audit.log(
+            self.s,
+            category=audit.Category.REQUESTS,
+            action=verb,
+            record_type="Request",
+            record=no,
+            record_id=request.id,
+            summary=summary,
+            details=audit.facts(details),
+            link=f"/requests/{request.id}",
+        )
 
     def _pending_tasks(self, request: ResourceRequest) -> list[ApprovalTask]:
         return [t for t in request.tasks if t.status == TaskStatus.PENDING.value]

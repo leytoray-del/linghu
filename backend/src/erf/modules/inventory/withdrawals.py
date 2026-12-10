@@ -47,6 +47,8 @@ from erf.modules.inventory.schemas import (
 )
 from erf.modules.inventory.service import item_out
 from erf.repositories.settings import SettingsRepository
+from erf.services import audit
+from erf.services import audit_records as rec
 from erf.services.context import ServiceContext
 from erf.services.org_service import OrgService, location_out, project_out
 from erf.services.permission_service import can, users_with
@@ -57,6 +59,9 @@ PENDING_STEP = {
     WithdrawalStatus.PENDING_OM: WithdrawalStep.OM,
 }
 DEPLOYMENT_DATE_KEY = "deployment_date"
+
+
+STEP_ROLE = {WithdrawalStep.PM: "project manager", WithdrawalStep.OM: "operations manager"}
 
 
 class WithdrawalService:
@@ -194,6 +199,27 @@ class WithdrawalService:
             )
         )
 
+    def _audit(self, w: InvWithdrawal, action: str, summary: str, details: dict[str, Any]) -> None:
+        audit.log(
+            self.s,
+            category=audit.Category.INVENTORY,
+            action=action,
+            record_type="Withdrawal",
+            record=w.request_no,
+            record_id=w.id,
+            summary=summary,
+            details=audit.facts(details),
+            link=f"/inventory/withdrawals/{w.id}",
+        )
+
+    def _request_facts(self, w: InvWithdrawal, items: list[InvItem]) -> dict[str, Any]:
+        return {
+            "Project": rec.project_name(self.s, w.project_id),
+            "To": rec.location_name(self.s, w.to_location_id),
+            "Devices": [i.serial_no for i in items],
+            "Reason": w.reason,
+        }
+
     def _move(self, item: InvItem, user: User, kind: MovementKind, w: InvWithdrawal, **values: Any) -> None:
         self.s.add(
             InvMovement(
@@ -329,6 +355,13 @@ class WithdrawalService:
             self.s.add(InvWithdrawalItem(withdrawal_id=w.id, item_id=i.id))
         self._request_items(user, w, items)
         self._event(w, user, "SUBMIT")
+        self._audit(
+            w,
+            "Submitted",
+            f"Requested {len(items)} device{'s' if len(items) != 1 else ''} to move to "
+            f"{rec.location_name(self.s, w.to_location_id)}",
+            self._request_facts(w, items),
+        )
         self.s.flush()
         self.s.refresh(w)
         self._start_round(user, w)
@@ -360,12 +393,21 @@ class WithdrawalService:
             w.status = WithdrawalStatus.RETURNED.value
             self._release_items(user, w, f"Rejected: {comment}")
             self._event(w, user, f"REJECT_{step.value}", comment)
+            self._audit(w, "Sent back", f"Sent the request back as {STEP_ROLE[step]}", {"Comment": comment})
             self.s.flush()
             self.mail.rejected(w, user, comment)
             return self.detail(user, w.id)
 
         task.status, task.decided_by_id, task.comment, task.decided_at = "APPROVED", user.id, comment, now
         self._event(w, user, f"APPROVE_{step.value}", comment)
+        self._audit(
+            w,
+            "Approved",
+            f"Gave final approval; the devices moved to {rec.location_name(self.s, w.to_location_id)}"
+            if step == WithdrawalStep.OM
+            else f"Approved as {STEP_ROLE[step]}",
+            {"Comment": comment},
+        )
         if step == WithdrawalStep.PM:
             w.status = WithdrawalStatus.PENDING_OM.value
             self.s.add(
@@ -424,6 +466,7 @@ class WithdrawalService:
         self.s.flush()
         self._request_items(user, w, items)
         self._event(w, user, "RESUBMIT")
+        self._audit(w, "Submitted", "Revised and resubmitted the request", self._request_facts(w, items))
         self.s.flush()
         self.s.refresh(w)
         self._start_round(user, w)
@@ -442,6 +485,9 @@ class WithdrawalService:
         w.status = WithdrawalStatus.WITHDRAWN.value
         w.completed_at = self.ctx.clock.now()
         self._event(w, user, "WITHDRAW", comment)
+        self._audit(
+            w, "Withdrew", "Withdrew the request; the devices are back in stock", {"Comment": comment}
+        )
         self.s.flush()
         return self.detail(user, w.id)
 
@@ -458,4 +504,15 @@ class WithdrawalService:
         loc = Location(name=clean, kind=LocationKind.SITE.value, is_active=True)
         self.s.add(loc)
         self.s.flush()
+        audit.log_save(
+            self.s,
+            created=True,
+            category=audit.Category.ORGANISATION,
+            record_type="Location",
+            record=loc.name,
+            record_id=loc.id,
+            before={},
+            after=rec.describe_location(loc),
+            link="/admin?section=locations",
+        )
         return loc
